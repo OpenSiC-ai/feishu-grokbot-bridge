@@ -1,0 +1,21 @@
+import { randomBytes, randomUUID } from "node:crypto";
+
+export function newCapabilityToken(): string {
+  return `rcap_${randomBytes(24).toString("base64url")}`;
+}
+
+export function newCorrelationId(): string {
+  return randomUUID();
+}
+
+export function inboundDedupKey(feishuAppId: string, messageId: string): string {
+  return `in:${feishuAppId}:${messageId}`;
+}
+
+export function dispatchDedupKey(feishuAppId: string, messageId: string): string {
+  return `wh:${feishuAppId}:${messageId}`;
+}
+
+export function outboundDedupKey(capabilityToken: string, clientKey?: string): string {
+  return `out:${capabilityToken}:${clientKey ?? "default"}`;
+}
