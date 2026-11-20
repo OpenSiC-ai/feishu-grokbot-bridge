@@ -5,12 +5,14 @@ import type { RelayContext } from "../types.js";
 export type FeishuSendResult = {
   ok: boolean;
   dryRun: boolean;
+  suppressed?: string;
   feishuMessageId?: string;
   error?: string;
 };
 
 export type FeishuReplyDeps = {
-  dryRun: boolean;
+  /** Server config only; must not be derived from tool args or model output. */
+  egressLive: boolean;
   clientFactory?: (binding: BindingConfig) => lark.Client | null;
 };
 
@@ -30,8 +32,8 @@ export async function sendFeishuTextReply(
   text: string,
   deps: FeishuReplyDeps
 ): Promise<FeishuSendResult> {
-  if (deps.dryRun) {
-    return { ok: true, dryRun: true };
+  if (!deps.egressLive) {
+    return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled" };
   }
 
   const client = (deps.clientFactory ?? defaultClient)(binding);

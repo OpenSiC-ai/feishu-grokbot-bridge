@@ -8,15 +8,17 @@ import {
   outboundDedupKey,
 } from "../lib/id.js";
 import type { ParsedFeishuMessage } from "../feishu/message-parse.js";
-import { sendFeishuTextReply } from "../feishu/reply-client.js";
-import type { MemoryRelayStore } from "../store/memory-store.js";
+import { sendFeishuTextReply, type FeishuReplyDeps } from "../feishu/reply-client.js";
+import { feishuEgressLive, grokDispatchLive } from "../lib/egress.js";
+import type { RelayStore } from "../store/relay-store.js";
 import type { GrokWebhookDispatchBody, RelayContext } from "../types.js";
 
 export type RelayOrchestratorDeps = {
   config: RelayConfig;
-  store: MemoryRelayStore;
+  store: RelayStore;
   now?: () => number;
   fetchImpl?: typeof fetch;
+  feishuClientFactory?: FeishuReplyDeps["clientFactory"];
 };
 
 export class RelayOrchestrator {
@@ -33,7 +35,11 @@ export class RelayOrchestrator {
   async handleFeishuMessage(
     feishuAppId: string,
     parsed: ParsedFeishuMessage
-  ): Promise<{ action: "dispatched" | "duplicate" | "skipped" | "failed"; detail?: string }> {
+  ): Promise<{
+    action: "dispatched" | "duplicate" | "skipped" | "failed";
+    detail?: string;
+    relayCapability?: string;
+  }> {
     const binding = this.bindingForApp(feishuAppId);
     if (!binding) return { action: "skipped", detail: "unknown_feishu_app" };
     if (!parsed.text) return { action: "skipped", detail: "empty_text" };
@@ -47,6 +53,12 @@ export class RelayOrchestrator {
     const whKey = dispatchDedupKey(feishuAppId, parsed.messageId);
     const prior = this.deps.store.getDispatch(whKey);
     if (prior?.status === "accepted") return { action: "duplicate" };
+    if (prior?.status === "failed") {
+      this.deps.store.releaseInboundDedup(inKey);
+      if (!this.deps.store.markInboundOnce(inKey, this.deps.config.dedupTtlMs, now)) {
+        return { action: "duplicate" };
+      }
+    }
 
     const capabilityToken = newCapabilityToken();
     const correlationId = newCorrelationId();
@@ -66,14 +78,20 @@ export class RelayOrchestrator {
       createdAtMs: now,
       expiresAtMs: now + this.deps.config.capabilityTtlMs,
       mentionedBot: parsed.mentionedBot,
+      replyCompleted: false,
     };
     this.deps.store.putContext(ctx);
-    this.deps.store.appendTurn(binding.bindingId, parsed.chatId, {
+
+    const priorTurns = this.deps.store.getTurns(
+      binding.bindingId,
+      parsed.chatId,
+      parsed.senderOpenId,
+      parsed.rootId
+    );
+    this.deps.store.appendTurn(binding.bindingId, parsed.chatId, parsed.senderOpenId, parsed.rootId, {
       role: "user",
       text: parsed.text,
     });
-
-    const priorTurns = this.deps.store.getTurns(binding.bindingId, parsed.chatId);
     const body: GrokWebhookDispatchBody = {
       relay_version: "0.1",
       event: "feishu.message",
@@ -90,13 +108,14 @@ export class RelayOrchestrator {
       },
       message: {
         text: parsed.text,
+        prior_turns: priorTurns.length ? priorTurns : undefined,
       },
       relay_capability: capabilityToken,
       correlation_id: correlationId,
     };
 
     const dispatch = await dispatchGrokRoutineWebhook(binding, body, {
-      dryRun: this.deps.config.relayDryRun,
+      dispatchLive: grokDispatchLive(this.deps.config),
       fetchImpl: this.deps.fetchImpl,
     });
 
@@ -109,23 +128,36 @@ export class RelayOrchestrator {
 
     if (!dispatch.ok) {
       this.deps.store.deleteContext(capabilityToken);
+      this.deps.store.popLastTurn(
+        binding.bindingId,
+        parsed.chatId,
+        parsed.senderOpenId,
+        parsed.rootId,
+        "user"
+      );
+      this.deps.store.releaseInboundDedup(inKey);
       return { action: "failed", detail: dispatch.error ?? "dispatch_failed" };
     }
 
     return {
       action: "dispatched",
-      detail: this.deps.config.relayDryRun ? "dry_run" : `http_${dispatch.httpStatus}`,
+      detail: grokDispatchLive(this.deps.config)
+        ? `http_${dispatch.httpStatus}`
+        : "grok_dispatch_suppressed",
+      relayCapability: capabilityToken,
     };
   }
 
   async completeFeishuReply(args: {
     capabilityToken: string;
     text: string;
+    /** Ignored for authorization; retries use fixed per-capability outbound lane. */
     idempotencyKey?: string;
   }): Promise<{
     ok: boolean;
     duplicate?: boolean;
     dryRun?: boolean;
+    suppressed?: string;
     error?: string;
   }> {
     const now = this.nowMs();
@@ -143,32 +175,56 @@ export class RelayOrchestrator {
       return { ok: false, error: "tenant_mismatch" };
     }
 
-    const outKey = outboundDedupKey(args.capabilityToken, args.idempotencyKey);
-    const prior = this.deps.store.getOutbound(outKey);
-    if (prior) {
-      return { ok: true, duplicate: true, dryRun: prior.status === "dry_run" };
+    if (ctx.replyCompleted) {
+      return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
+    }
+
+    const outKey = outboundDedupKey(args.capabilityToken);
+    const claim = this.deps.store.tryClaimOutbound({
+      idempotencyKey: outKey,
+      capabilityToken: args.capabilityToken,
+      status: "pending",
+      atMs: now,
+    });
+    if (claim === "capability_consumed") {
+      return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
+    }
+    if (claim === "duplicate") {
+      const prior = this.deps.store.getOutbound(outKey);
+      return { ok: true, duplicate: true, dryRun: prior?.status === "dry_run" };
+    }
+    if (claim === "in_flight") {
+      return { ok: false, error: "reply_in_flight" };
     }
 
     const send = await sendFeishuTextReply(binding, ctx, args.text, {
-      dryRun: this.deps.config.relayDryRun,
-    });
-
-    this.deps.store.recordOutbound({
-      idempotencyKey: outKey,
-      capabilityToken: args.capabilityToken,
-      status: send.dryRun ? "dry_run" : send.ok ? "sent" : "failed",
-      atMs: now,
+      egressLive: feishuEgressLive(this.deps.config),
+      clientFactory: this.deps.feishuClientFactory,
     });
 
     if (!send.ok) {
+      this.deps.store.recordOutbound({
+        idempotencyKey: outKey,
+        capabilityToken: args.capabilityToken,
+        status: "failed",
+        atMs: now,
+      });
       return { ok: false, error: send.error ?? "send_failed" };
     }
 
-    this.deps.store.appendTurn(binding.bindingId, ctx.chatId, {
+    this.deps.store.markReplyCompleted(args.capabilityToken, now);
+    this.deps.store.recordOutbound({
+      idempotencyKey: outKey,
+      capabilityToken: args.capabilityToken,
+      status: send.dryRun ? "dry_run" : "sent",
+      atMs: now,
+    });
+
+    this.deps.store.appendTurn(binding.bindingId, ctx.chatId, ctx.senderOpenId, ctx.rootId, {
       role: "assistant",
       text: args.text,
     });
 
-    return { ok: true, dryRun: send.dryRun };
+    return { ok: true, dryRun: send.dryRun, suppressed: send.suppressed };
   }
 }

@@ -10,7 +10,7 @@ export type WebhookDispatchResult = {
 
 export type WebhookDispatchDeps = {
   fetchImpl?: typeof fetch;
-  dryRun: boolean;
+  dispatchLive: boolean;
 };
 
 /**
@@ -22,8 +22,8 @@ export async function dispatchGrokRoutineWebhook(
   payload: GrokWebhookDispatchBody,
   deps: WebhookDispatchDeps
 ): Promise<WebhookDispatchResult> {
-  if (deps.dryRun) {
-    return { ok: true, httpStatus: 200, bodySnippet: "dry_run" };
+  if (!deps.dispatchLive) {
+    return { ok: true, httpStatus: 200, bodySnippet: "grok_dispatch_suppressed" };
   }
 
   const url = binding.grokWebhookUrl;

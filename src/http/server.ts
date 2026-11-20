@@ -21,7 +21,7 @@ export function createFeishuRequestHandler(
       verificationToken: binding.feishuVerificationToken ?? "",
     }).register({
       "im.message.receive_v1": async (data) => {
-        const parsed = parseImMessageReceiveV1(data);
+        const parsed = parseImMessageReceiveV1(data, binding.feishuBotOpenId);
         if (!parsed) return;
         await orchestrator.handleFeishuMessage(binding.feishuAppId, parsed);
       },
@@ -42,7 +42,14 @@ export function createFeishuRequestHandler(
     try {
       if (req.method === "GET" && req.url === "/healthz") {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: true, dryRun: config.relayDryRun }));
+        res.end(
+          JSON.stringify({
+            ok: true,
+            masterDryRun: config.masterDryRun,
+            grokDispatchLive: config.masterDryRun ? false : config.grokDispatchLive,
+            feishuEgressLive: config.masterDryRun ? false : config.feishuEgressLive,
+          })
+        );
         return;
       }
 

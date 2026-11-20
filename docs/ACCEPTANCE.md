@@ -1,39 +1,66 @@
-# Manual acceptance steps (no live Feishu in CI)
+# Manual acceptance (VM / operator)
 
-## A. Mocked automated gate (required before any live step)
+## Egress flag matrix (defaults: all off)
+
+| `RELAY_DRY_RUN` (master) | `RELAY_GROK_DISPATCH_LIVE` | `RELAY_FEISHU_EGRESS_LIVE` | Grok webhook POST | Feishu `im.message.create` |
+| --- | --- | --- | --- | --- |
+| `true` (default) | any | any | **Off** | **Off** |
+| `false` | `false` (default) | `false` (default) | **Off** | **Off** |
+| `false` | `true` | `false` | **On** | **Off** (pilot MCP receipt mode) |
+| `false` | `true` | `true` | **On** | **On** (staged live chat only) |
+
+Feishu egress is enforced in `sendFeishuTextReply` only from config — not from MCP arguments.
+
+## Operator commands (placeholders, no secrets in docs)
 
 ```bash
-cd feishu-grokbot-bridge
-npm ci
+export RELAY_MCP_HTTP_BEARER='<min-16-chars>'
+export PILOT_FEISHU_VERIFICATION_TOKEN='<from-console>'
+export PILOT_FEISHU_BOT_OPEN_ID='<from-console>'
+export PILOT_GROK_WEBHOOK_URL='<routine-post-url>'
+export PILOT_GROK_WEBHOOK_BEARER='<routine-key>'
+
+# Pilot MCP receipt: wake real Grok, never hit Feishu API
+export RELAY_DRY_RUN=false
+export RELAY_GROK_DISPATCH_LIVE=true
+export RELAY_FEISHU_EGRESS_LIVE=false
+npm start
+```
+
+### A. Fixture → real Grok POST → HTTP MCP (no Feishu API)
+
+```bash
+curl -sS -X POST "http://127.0.0.1:${RELAY_HTTP_PORT:-8780}/acceptance/pilot-inbound" \
+  -H "Authorization: Bearer ${RELAY_MCP_HTTP_BEARER}" \
+  -H 'content-type: application/json' \
+  -d '{"message_id":"acceptance_manual_1","text":"pilot receipt test"}'
+```
+
+**Observable when flags are Grok-on / Feishu-off:**
+
+| Step | What to observe |
+| --- | --- |
+| Fixture JSON | `grok_dispatch_live: true`, `feishu_egress_live: false`, `action: dispatched`, `relay_capability` present |
+| Grok | Run history shows new routine run; HTTP 200 from dispatch (`detail: http_200`) |
+| Feishu | No API traffic from relay (even after MCP reply) |
+| MCP | HTTP `POST /mcp` with same bearer; tool `feishu_send_reply` returns `ok` + `dryRun`/`suppressed` |
+
+Scoped ids only: `acceptance_*`, `oc_acceptance_*`, `ou_acceptance_*`, binding `pilot-jiang-sicheng`.
+
+### B. MCP HTTP smoke (local)
+
+Use Cursor MCP client or SDK client pointed at `http://127.0.0.1:8780/mcp` with `Authorization: Bearer …`.
+
+### C. Real Feishu ingress
+
+`POST` to `/feishu/pilot-jiang-sicheng/events` with official SDK verification — requires live Feishu subscription (not in CI).
+
+### Caller identity (unresolved)
+
+MCP bearer proves network access, **not** which Grok Bot is calling. `relay_capability` proves reply **target** only. Account-level MCP on a shared Cursor principal is a **pilot trust boundary**, not cross-Bot isolation.
+
+## Automated gate
+
+```bash
 npm test
 ```
-
-Expected: all Vitest cases pass; no network required.
-
-## B. Local relay dry-run
-
-```bash
-RELAY_DRY_RUN=true RELAY_HTTP_PORT=8780 npm start
-curl -s localhost:8780/healthz
-```
-
-Expected JSON includes `"dryRun":true`.
-
-## C. First real Grok webhook → MCP callback (operator, staged)
-
-**Preconditions:** `RELAY_DRY_RUN=false`, valid `PILOT_GROK_*`, Feishu secrets configured, relay reachable from Cursor MCP egress.
-
-1. Start relay with `RELAY_DRY_RUN=false`.
-2. Configure Grok Bot routine webhook + MCP connection to this relay (`feishu_send_reply`).
-3. POST a synthetic Feishu-shaped payload through the relay *test hook* (future) or deliver a real Feishu event to `/feishu/pilot-jiang-sicheng/events` in a **dedicated pilot chat only** (operator-approved).
-4. Confirm Grok routine run appears in Run history (HTTP 200 on dispatch).
-5. Invoke `feishu_send_reply` from the routine with the issued `relay_capability`.
-6. Confirm exactly one Feishu reply in the pilot chat (check idempotency by repeating step 5 with same `idempotency_key`).
-
-**Not proven in this repository run:** steps 3–6 without live credentials and operator approval. Do not claim E2E success without run IDs and chat screenshots.
-
-## D. What remains blocked on this VM
-
-- SiCheYang GitHub App token for commit attribution (see README).
-- Live Feishu / Grok credentials (intentionally omitted).
-- Verification that account-level MCP hides tools per Bot (platform behavior; treat as unresolved).

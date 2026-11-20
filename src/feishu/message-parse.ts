@@ -29,7 +29,16 @@ type MessageEventShape = {
   };
 };
 
-export function parseImMessageReceiveV1(data: unknown): ParsedFeishuMessage | null {
+export function messageMentionsBot(
+  data: unknown,
+  botOpenId: string
+): boolean {
+  const message = (data as MessageEventShape).message;
+  if (!message?.mentions?.length) return false;
+  return message.mentions.some((m) => m.id?.open_id === botOpenId);
+}
+
+export function parseImMessageReceiveV1(data: unknown, botOpenId: string): ParsedFeishuMessage | null {
   const d = data as MessageEventShape;
   const message = d.message;
   const senderOpenId = d.sender?.sender_id?.open_id;
@@ -46,7 +55,7 @@ export function parseImMessageReceiveV1(data: unknown): ParsedFeishuMessage | nu
     }
   }
 
-  const mentionedBot = Boolean(message.mentions?.length);
+  const mentionedBot = messageMentionsBot(data, botOpenId);
   if (chatKind === "group" && !mentionedBot) {
     return null;
   }

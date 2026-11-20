@@ -1,38 +1,35 @@
-# Security model and known limits (v0.1)
+# Security model and known limits (pilot)
 
-## Isolation goals
+## Pilot trust boundary (read first)
 
-| Layer | What is isolated |
+| Layer | Trust |
 | --- | --- |
-| Feishu tenant | Each HTTP event route is registered per `bindingId`; context records carry `feishuAppId` and replies refuse `tenant_mismatch`. |
-| Chat | `relay_capability` is bound to a single `chatId` + `messageId` (+ optional thread ids). The MCP tool cannot target another chat by passing arbitrary ids. |
-| User | `senderOpenId` is stored for audit context only; v0.1 does not implement Feishu ACL beyond what the triggering message already exposed. |
+| **MCP HTTP bearer** | Gates who can reach `/mcp` and `/acceptance/pilot-inbound`. Does **not** identify which Grok Bot calls. |
+| **`relay_capability`** | Authorizes **one** Feishu reply target (chat/message/sender scope). Does **not** prove Bot identity. |
+| **Account / shared runtime** | Custom MCP on a shared Cursor account may expose tools across Bots — **pilot authorized scope only**; not robust cross-Bot isolation. |
 
-The relay does **not** read the Grok Bot owner's private chats, projects, or filesystem. It only forwards the Feishu message text and metadata supplied by Feishu's event payload.
+## Isolation (relay-local)
 
-## Caller authentication (honest limits)
+Transcript + capability scope: `bindingId:chatId:root_id:sender_open_id`. Replies refuse `tenant_mismatch`.
 
-### What we do **not** trust
+Group chats require `@mention` of `PILOT_FEISHU_BOT_OPEN_ID` (not any mention).
 
-- Any `grok_bot_id`, `bot_id`, or Feishu ids supplied by the MCP tool caller for **authorization**. The MCP tool schema deliberately omits them.
-- MCP transport bearer tokens as proof of *which* Grok Bot is calling. A shared account-level MCP connection may be visible to multiple Bots on the same Cursor account; the transport secret only gates network access to the relay endpoint.
+Feishu events: fail-closed without `PILOT_FEISHU_VERIFICATION_TOKEN`; SDK handles challenge + encrypted payloads when configured.
 
-### What we **do** trust (v0.1)
+## Fail-closed startup
 
-1. **Feishu event authenticity** — `@larksuiteoapi/node-sdk` `EventDispatcher` verification token / encrypt key handling on the inbound webhook route.
-2. **Grok webhook dispatch** — outbound POST uses the operator-configured routine URL + bearer (official ingress).
-3. **Reply authorization** — `feishu_send_reply` requires a server-minted `relay_capability` issued when that specific Feishu message was accepted. The token is short-lived (default 15 minutes) and stored server-side with the reply target.
+- `RELAY_MCP_HTTP_BEARER` required (≥16 chars) — no bearer-less MCP.
+- Per-binding verification token + bot open id required.
+- stdio MCP disabled (split-memory hazard).
 
-**Unresolved:** If an unrelated process obtains a valid `relay_capability` (leak via routine logs, overly broad routine prompt, or shared MCP access), it can reply into that Feishu chat until expiry. Mitigations for production:
+## Persistence
 
-- Dedicated MCP deployment per Grok Bot binding (separate relay instance + bearer).
-- Shorter TTL, one-time capability consumption, and external KV with audit trail.
-- Cursor-hosted MCP with per-agent credentials once outbound callback isolation is verified on your account.
+SQLite WAL at `RELAY_SQLITE_PATH`. Single-host pilot only; multi-instance needs shared DB + leader election (not implemented).
 
-## Data retained in memory
+## Delivery
 
-Process-local `MemoryRelayStore` holds capabilities, dedup keys, and a capped transcript (40 turns per chat) for multi-turn context in webhook payloads. **Not durable across restarts**; production requires a tenant-prefixed external store.
+See [DELIVERY_SEMANTICS.md](DELIVERY_SEMANTICS.md) — **not** exactly-once to Feishu.
 
-## Dry-run default
+## Logging
 
-`RELAY_DRY_RUN=true` (default) prevents live Feishu `im.message.create` and live Grok webhook POST. Tests rely on mocks.
+Startup and acceptance fixture logs use [redaction](../src/lib/redact.ts); do not log webhook bearer or full capabilities.

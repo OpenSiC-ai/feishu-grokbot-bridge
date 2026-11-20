@@ -5,6 +5,8 @@ import type { BindingConfig } from "../src/config.js";
 const binding: BindingConfig = {
   bindingId: "b1",
   feishuAppId: "app",
+  feishuBotOpenId: "ou_bot",
+  feishuVerificationToken: "vt",
   feishuDomain: "https://open.feishu.cn",
   grokWebhookUrl: "https://example.test/hook",
   grokWebhookBearer: "secret",
@@ -30,9 +32,9 @@ describe("dispatchGrokRoutineWebhook", () => {
         relay_capability: "rcap_x",
         correlation_id: "corr",
       },
-      { dryRun: true }
+      { dispatchLive: false }
     );
     expect(res.ok).toBe(true);
-    expect(res.bodySnippet).toBe("dry_run");
+    expect(res.bodySnippet).toBe("grok_dispatch_suppressed");
   });
 });

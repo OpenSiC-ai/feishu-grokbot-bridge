@@ -18,6 +18,8 @@ export type RelayContext = {
   expiresAtMs: number;
   /** @mention bot in group when required */
   mentionedBot: boolean;
+  /** Set after one successful outbound reply for this capability (at-most-once per wake). */
+  replyCompleted?: boolean;
 };
 
 export type GrokWebhookDispatchBody = {
@@ -36,6 +38,8 @@ export type GrokWebhookDispatchBody = {
   };
   message: {
     text: string;
+    /** Recent turns for this chat+sender+thread scope (relay-local; not durable across restart). */
+    prior_turns?: string[];
   };
   /** Server-issued opaque capability for MCP reply tool only — not caller identity proof. */
   relay_capability: string;
@@ -52,6 +56,6 @@ export type DispatchRecord = {
 export type OutboundSendRecord = {
   idempotencyKey: string;
   capabilityToken: string;
-  status: "sent" | "duplicate" | "dry_run" | "failed";
+  status: "pending" | "sent" | "duplicate" | "dry_run" | "failed";
   atMs: number;
 };

@@ -33,7 +33,8 @@ export function createRelayMcpServer(orchestrator: RelayOrchestrator): Server {
             text: { type: "string", description: "Plain-text reply body." },
             idempotency_key: {
               type: "string",
-              description: "Optional client key; duplicate keys return success without resending.",
+              description:
+                "Ignored for send authorization. At most one successful reply per relay_capability.",
             },
           },
           required: ["relay_capability", "text"],

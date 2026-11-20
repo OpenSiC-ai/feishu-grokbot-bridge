@@ -16,6 +16,7 @@ export function dispatchDedupKey(feishuAppId: string, messageId: string): string
   return `wh:${feishuAppId}:${messageId}`;
 }
 
-export function outboundDedupKey(capabilityToken: string, clientKey?: string): string {
-  return `out:${capabilityToken}:${clientKey ?? "default"}`;
+/** One outbound attempt lane per capability; not scoped by caller-supplied idempotency keys. */
+export function outboundDedupKey(capabilityToken: string): string {
+  return `out:${capabilityToken}:single`;
 }
