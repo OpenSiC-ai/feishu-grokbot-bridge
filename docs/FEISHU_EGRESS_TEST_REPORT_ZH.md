@@ -10,7 +10,7 @@
 
 `POST /open-apis/im/v1/messages/:message_id/reply`
 
-请求体只有 `msg_type=text`、`content` 和不超过 50 字符的稳定 `uuid`（同一 capability 始终相同，飞书 1 小时内至多成功一条）。不接受调用方传入的 `chat_id` 或 `open_id`。
+请求体只有 `msg_type=text`、`content` 和不超过 50 字符的稳定 `uuid`（同一 capability 始终相同，飞书 1 小时内至多成功一条）。不接受调用方传入的 `chat_id` 或 `open_id`。每次 live 回复都重新请求 `tenant_access_token`，没有 token 缓存。
 
 `RELAY_DRY_RUN=true` 或 `RELAY_FEISHU_EGRESS_LIVE=false` 时直接 `feishu_egress_disabled`，`fetch` 调用次数为 0，包括 tenant token。App ID 不是 `cli_`、没有 App Secret、域名不是 `https://open.feishu.cn` / `https://open.larksuite.com`（本地模拟另允许 `http://127.0.0.1:端口`）时，返回 `feishu_egress_not_configured`，同样不发网络请求。`message_id` 不是 `om_` 开头时返回 `feishu_reply_target_invalid`，合成入站 id 不会打到飞书。
 
@@ -36,23 +36,8 @@ Aaron 在真正回信验收前要做的只有这一件：在飞书后台开通 `
 
 workerd：`feishu-egress.unstable-dev.test.ts` 2 项，1046 ms。dry-run 对指向 `127.0.0.1` 的模拟飞书请求数为 0。另一项走真实入站解密后，由模拟 Grok 拿到 capability，再 `feishu_send_reply`：token 1 次、reply 1 次，路径含该 `om_` id，第二次 duplicate 且不再 reply。整段计时 392.592 ms。网址校验和无签名业务验签的旧用例仍在同一 `npm test` 里通过。
 
-## 部署产物（未上传）
+## 部署
 
-```bash
-npx wrangler deploy --dry-run --keep-vars --config wrangler.pilot-deploy.toml
-```
+不要用 `wrangler deploy` 更新这个试点。Wrangler 4.166 在 versions 路径上总会 PATCH `/script-settings`，把 observability 写成配置值，没写时则写成 `{enabled:false}`。`--keep-vars` 不管日志。现网是 `observability=null`、`logpush=false`。删掉 toml 里的 `[observability]` 并不能让 Wrangler 保持 null。
 
-退出码 0，`--dry-run: exiting now.` 体积 959.63 KiB / gzip 192.65 KiB。打印的绑定只有 D1 `RELAY_DB`。
-
-要部署时仍用：
-
-```bash
-cd worker
-npx wrangler deploy --config wrangler.pilot-deploy.toml --keep-vars
-```
-
-必须 `--keep-vars`。不要部署 `wrangler.toml`，不要重写 Secret，不要改域名、邮箱或 DNS。D1 id 仍是 `e8c7cc95-6fa1-4f23-be29-41769e80d23c`。
-
-核对用模块 `index.js` SHA-256：`9458a575c441be32ff9980e5028f5efcdddd6493986e54c6ad01ba2bcf5b106c`。
-
-副本：`/opt/cursor/artifacts/feishu-pilot-egress/` 与 `/cursor/stores/self/feishu-pilot-egress/`。说明文件是 `DEPLOY_THIS.md`。优先从本次提交用上面的 Wrangler 命令构建，不要把预打包文件当成已经上线的版本。
+保持日志不变的路径是 `worker/scripts/deploy-inherit-no-log-change.sh`：读取线上 settings，按名字 inherit 全部绑定（期望 18 个，不带值），上传模块，再创建 100% deployment，不 PATCH script-settings。本仓库没有执行该脚本。模块哈希见后续修正报告。

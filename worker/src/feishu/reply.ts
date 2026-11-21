@@ -116,6 +116,7 @@ function feishuOrigin(domain: string | undefined): string | undefined {
   return undefined;
 }
 
+/** Each live reply requests a new tenant token. There is no token cache. */
 async function fetchTenantToken(
   fetchImpl: typeof fetch,
   origin: string,

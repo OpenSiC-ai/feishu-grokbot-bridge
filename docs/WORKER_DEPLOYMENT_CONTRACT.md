@@ -91,22 +91,19 @@ wrangler secret put PILOT_FEISHU_VERIFICATION_TOKEN
 wrangler deploy
 ```
 
-## Code-only redeploy (do not reset vars or secrets)
+## Code-only redeploy (do not reset vars, secrets, or logs)
 
-Production plaintext vars and secrets are already set. `wrangler deploy` **deletes vars** unless `--keep-vars` is passed. Secrets are not deleted by deploy, but this repo must not contain their values.
+Production plaintext vars and secrets are already set. `wrangler deploy` **deletes vars** unless `--keep-vars` is passed. `--keep-vars` does **not** preserve observability or logpush.
 
-Use `worker/wrangler.pilot-deploy.toml` only. It names the live D1 id and has **no** `[vars]` and **no** secrets. It also has no routes, so it does not change `feishu-pilot.opensic.ai` or email DNS.
+Wrangler 4.166, on the versions deploy path, always PATCHes `/script-settings` with `observability: config.observability ?? { enabled: false }`. Omitting `[observability]` still writes `{enabled:false}`. Setting `enabled = true` would turn logs on. Neither matches the current production value `observability=null` (`logpush=false`). Do not use `wrangler deploy` for this pilot while logs must stay unchanged. `worker/wrangler.pilot-deploy.toml` has no observability block for that reason; it is not a safe deploy command by itself.
 
-```bash
-cd worker
-npx wrangler deploy --config wrangler.pilot-deploy.toml --keep-vars
-```
+The path that does not send observability or logpush is `worker/scripts/deploy-inherit-no-log-change.sh`. It GETs script settings, inherits every returned binding by name (expected 18 names, no values), uploads the module, and creates a 100% deployment. It does not PATCH `/script-settings`. See `docs/FEISHU_EGRESS_TEST_REPORT_ZH.md` for the current module hash after the latest local dry-run. This repository does not run that script.
 
-Do not deploy `wrangler.toml` as-is: its `database_id` is still `REPLACE_WITH_D1_UUID` and its `[vars]` are the safe placeholders, which would overwrite the live app id and the four safety flags.
+Do not deploy `wrangler.toml` as-is: its `database_id` is still `REPLACE_WITH_D1_UUID`, its `[vars]` would overwrite the live app id and the four safety flags, and it sets `[observability] enabled = true`.
 
 ## Out of scope (pilot)
 
 - Deploying this tree or pointing a real Feishu app at the route (see `docs/PRE_APP_CHECKLIST_ZH.md`)
-- Live Feishu message send (`im.message.create` is still unwired)
+- Turning on live Feishu send (`RELAY_FEISHU_EGRESS_LIVE` stays false until a separate acceptance window)
 - Multi-tenant / production SLA
 - Cross-Bot MCP identity isolation

@@ -1,10 +1,10 @@
-# Code deploy for the already-configured pilot. No secrets. No plaintext vars.
-# Deploy only as:
-#   npx wrangler deploy --config wrangler.pilot-deploy.toml --keep-vars
-# --keep-vars is required. Without it Wrangler deletes existing vars before
-# applying this file, and this file intentionally has none.
-# Secrets are not in this file. Wrangler does not delete existing secrets on deploy.
-# Do not add routes here. feishu-pilot.opensic.ai and mail DNS stay as they are.
+# Not the production deploy path. Wrangler 4.166 still PATCHes script-settings
+# observability to {enabled:false} when this block is omitted, and would turn
+# logs on if enabled=true were set. Current production observability is null
+# and logpush is false. --keep-vars does not preserve that.
+# Use worker/scripts/deploy-inherit-no-log-change.sh instead. Do not run
+# `wrangler deploy` against this file if logs must stay unchanged.
+# No secrets. No plaintext vars. No routes. No observability block.
 
 name = "feishu-grokbot-relay-pilot"
 main = "src/index.ts"
@@ -17,6 +17,3 @@ workers_dev = true
 binding = "RELAY_DB"
 database_name = "feishu-grokbot-relay-pilot"
 database_id = "e8c7cc95-6fa1-4f23-be29-41769e80d23c"
-
-[observability]
-enabled = true

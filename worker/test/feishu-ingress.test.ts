@@ -87,6 +87,8 @@ describe("feishu ingress handler", () => {
     expect(deploy).not.toMatch(/VERIFICATION_TOKEN\s*=/);
     expect(deploy).not.toMatch(/APP_SECRET\s*=/);
     expect(deploy).not.toMatch(/routes\s*=/);
+    expect(deploy).not.toMatch(/\[observability\]/);
+    expect(deploy).not.toMatch(/^\s*enabled\s*=\s*true/m);
   });
 
   it("fail-closes when secrets are missing and does not echo fixture material", async () => {
