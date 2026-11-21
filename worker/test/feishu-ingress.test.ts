@@ -7,9 +7,11 @@ import { describeFeishuIngress } from "../src/feishu/readiness";
 import { RelayOrchestrator } from "../src/relay/orchestrator";
 import { MemoryRelayStore } from "../src/store/memory-store";
 import {
+  disguisedUrlVerification,
   FEISHU_FIXTURE,
   messagePlaintext,
   signedEncryptedBody,
+  unsignedEncryptedBody,
   urlVerificationPlaintext,
 } from "./feishu-fixtures";
 
@@ -42,6 +44,7 @@ async function post(
   store = new MemoryRelayStore()
 ) {
   const orchestrator = new RelayOrchestrator({ config, store });
+  let calls = 0;
   const response = await handleFeishuEventsRequest({
     request: new Request(`https://relay.test/feishu/${FEISHU_FIXTURE.bindingId}/events`, {
       method: "POST",
@@ -50,10 +53,13 @@ async function post(
     }),
     bindingIdFromPath: FEISHU_FIXTURE.bindingId,
     config,
-    createOrchestrator: () => orchestrator,
+    createOrchestrator: () => {
+      calls += 1;
+      return orchestrator;
+    },
   });
   const text = await response.text();
-  return { status: response.status, text, json: JSON.parse(text) as Record<string, unknown> };
+  return { status: response.status, text, json: JSON.parse(text) as Record<string, unknown>, calls };
 }
 
 describe("feishu webcrypto", () => {
@@ -73,6 +79,14 @@ describe("feishu ingress handler", () => {
     expect(toml).not.toMatch(/^\s*PILOT_FEISHU_ENCRYPT_KEY\s*=/m);
     expect(toml).not.toMatch(/^\s*PILOT_FEISHU_VERIFICATION_TOKEN\s*=/m);
     expect(toml).not.toMatch(/^\s*PILOT_FEISHU_APP_SECRET\s*=/m);
+
+    const deploy = readFileSync(new URL("../wrangler.pilot-deploy.toml", import.meta.url), "utf8");
+    expect(deploy).toContain('database_id = "e8c7cc95-6fa1-4f23-be29-41769e80d23c"');
+    expect(deploy).not.toMatch(/\[vars\]/);
+    expect(deploy).not.toMatch(/ENCRYPT_KEY\s*=/);
+    expect(deploy).not.toMatch(/VERIFICATION_TOKEN\s*=/);
+    expect(deploy).not.toMatch(/APP_SECRET\s*=/);
+    expect(deploy).not.toMatch(/routes\s*=/);
   });
 
   it("fail-closes when secrets are missing and does not echo fixture material", async () => {
@@ -107,6 +121,66 @@ describe("feishu ingress handler", () => {
     const res = await post(readyConfig(), signed);
     expect(res.status).toBe(200);
     expect(res.json).toEqual({ challenge: "challenge_ok_1" });
+    expect(res.calls).toBe(0);
+  });
+
+  it("accepts the official unsigned encrypted url_verification", async () => {
+    const started = performance.now();
+    const res = await post(readyConfig(), await unsignedEncryptedBody(urlVerificationPlaintext("ajls384kdjxxxx")));
+    const elapsedMs = performance.now() - started;
+    console.log(`URL_VERIFY_ELAPSED_MS unit_unsigned ${elapsedMs.toFixed(3)}`);
+    expect(elapsedMs).toBeLessThan(1000);
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ challenge: "ajls384kdjxxxx" });
+    expect(res.calls).toBe(0);
+    expect(res.text).not.toContain(FEISHU_FIXTURE.verificationToken);
+  });
+
+  it("rejects an unsigned url_verification with the wrong token", async () => {
+    const res = await post(
+      readyConfig(),
+      await unsignedEncryptedBody(urlVerificationPlaintext("ajls384kdjxxxx", "wrong-verification-token"))
+    );
+    expect(res.status).toBe(401);
+    expect(res.json.error).toBe("verification_token_mismatch");
+    expect(res.json).not.toHaveProperty("challenge");
+    expect(res.calls).toBe(0);
+  });
+
+  it("rejects unsigned malformed ciphertext", async () => {
+    const res = await post(readyConfig(), {
+      body: JSON.stringify({ encrypt: "****not-base64****" }),
+      headers: { "content-type": "application/json" },
+    });
+    expect(res.status).toBe(400);
+    expect(res.json.error).toBe("decrypt_failed");
+    expect(res.calls).toBe(0);
+  });
+
+  it("rejects a business event that has no signature", async () => {
+    const res = await post(
+      readyConfig(),
+      await unsignedEncryptedBody(messagePlaintext({ messageId: "om_unsigned_biz", chatType: "p2p" }))
+    );
+    expect(res.status).toBe(401);
+    expect(res.json.error).toBe("signature_invalid");
+    expect(res.calls).toBe(0);
+  });
+
+  it("rejects a disguised url_verification that also carries a business event", async () => {
+    const unsigned = await post(
+      readyConfig(),
+      await unsignedEncryptedBody(disguisedUrlVerification("om_disguised_unsigned"))
+    );
+    expect(unsigned.status).toBe(401);
+    expect(unsigned.json.error).toBe("signature_invalid");
+    expect(unsigned.calls).toBe(0);
+
+    const signed = await post(readyConfig(), await signedEncryptedBody({ plaintext: disguisedUrlVerification("om_disguised_signed") }));
+    expect(signed.status).toBe(400);
+    expect(signed.json.error).toBe("url_verification_rejected");
+    expect(signed.json).not.toHaveProperty("challenge");
+    expect(signed.calls).toBe(0);
   });
 
   it("rejects a bad signature", async () => {

@@ -6,9 +6,11 @@ import { unstable_dev } from "wrangler";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Unstable_DevWorker } from "wrangler";
 import {
+  disguisedUrlVerification,
   FEISHU_FIXTURE,
   messagePlaintext,
   signedEncryptedBody,
+  unsignedEncryptedBody,
   urlVerificationPlaintext,
 } from "./feishu-fixtures";
 import { workerOrigin } from "./worker-mcp-helpers";
@@ -128,6 +130,61 @@ describe("feishu ingress (unstable_dev + D1)", () => {
     const res = await postEvents(signed);
     expect(res.status).toBe(200);
     expect(res.json).toEqual({ challenge: "challenge_workerd_1" });
+  });
+
+  it("accepts official unsigned encrypted url_verification inside workerd", async () => {
+    const started = performance.now();
+    const res = await postEvents(await unsignedEncryptedBody(urlVerificationPlaintext("ajls384kdjxxxx")));
+    const elapsedMs = performance.now() - started;
+    console.log(`URL_VERIFY_ELAPSED_MS workerd_unsigned ${elapsedMs.toFixed(3)}`);
+    expect(elapsedMs).toBeLessThan(1000);
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ challenge: "ajls384kdjxxxx" });
+    expect(res.text).not.toContain(FEISHU_FIXTURE.encryptKey);
+    expect(res.text).not.toContain(FEISHU_FIXTURE.verificationToken);
+  });
+
+  it("rejects unsigned url_verification with the wrong token", async () => {
+    const res = await postEvents(
+      await unsignedEncryptedBody(urlVerificationPlaintext("ajls384kdjxxxx", "wrong-verification-token"))
+    );
+    expect(res.status).toBe(401);
+    expect(res.json.error).toBe("verification_token_mismatch");
+    expect(res.json).not.toHaveProperty("challenge");
+  });
+
+  it("rejects unsigned malformed ciphertext", async () => {
+    const res = await postEvents({
+      body: JSON.stringify({ encrypt: "****not-base64****" }),
+      headers: { "content-type": "application/json" },
+    });
+    expect(res.status).toBe(400);
+    expect(res.json.error).toBe("decrypt_failed");
+  });
+
+  it("rejects a business event with no signature", async () => {
+    const res = await postEvents(
+      await unsignedEncryptedBody(
+        messagePlaintext({ messageId: `om_unsigned_${Date.now()}`, chatType: "p2p" })
+      )
+    );
+    expect(res.status).toBe(401);
+    expect(res.json.error).toBe("signature_invalid");
+  });
+
+  it("does not let a disguised url_verification consume message_id dedup", async () => {
+    const messageId = `om_disguise_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const disguised = await postEvents(await unsignedEncryptedBody(disguisedUrlVerification(messageId)));
+    expect(disguised.status).toBe(401);
+    expect(disguised.json.error).toBe("signature_invalid");
+
+    const real = await postEvents(
+      await signedEncryptedBody({
+        plaintext: messagePlaintext({ messageId, chatType: "p2p" }),
+      })
+    );
+    expect(real.status).toBe(200);
+    expect(real.json).toMatchObject({ ok: true, action: "dispatched", detail: "grok_dispatch_suppressed" });
   });
 
   it("dedups the same message_id inside workerd", async () => {

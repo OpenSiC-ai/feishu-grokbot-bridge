@@ -10,9 +10,9 @@
 
 Workers 上的 `POST /feishu/<binding>/events` 用 WebCrypto 处理飞书事件订阅，不依赖 `@larksuiteoapi/node-sdk`。
 
-1. **URL 校验**：解密后若 `type=url_verification`，且 Verification Token 一致，在响应里原样返回 `{ "challenge": "<原值>" }`。
+1. **URL 校验**：官方「不包括请求网址校验」。加密信封解密后必须恰好是 `challenge`、`token`、`type=url_verification` 三个字段。不带签名头也可以通过，但仍要 Verification Token 一致，并且只返回 `{ "challenge": "<原值>" }`。多出来的字段（例如再塞一份业务事件）不算网址校验，不能借 `type` 跳过验签，也不会转发。
 2. **加密**：AES-256-CBC。密钥是 Encrypt Key 的 SHA-256，密文 base64 解码后前 16 字节是 IV。对照过飞书文档样例：`P37w+VZImNgPEO1RBhJ6RtKl7n6zymIbEG1pReEzghk=` + Encrypt Key `test key` = `hello world`。
-3. **签名**：`SHA-256(X-Lark-Request-Timestamp + X-Lark-Request-Nonce + Encrypt Key + 原始 body)` 的小写 hex，与 `X-Lark-Signature` 比较。用的是原始 body，不是重新 `JSON.stringify`。时间戳超出 7 小时（覆盖飞书 15 秒 / 5 分 / 1 小时 / 6 小时重试，再留 1 小时时钟差）视为验签失败。
+3. **业务事件签名**：`SHA-256(X-Lark-Request-Timestamp + X-Lark-Request-Nonce + Encrypt Key + 原始 body)` 的小写 hex，与 `X-Lark-Signature` 比较。用的是原始 body，不是重新 `JSON.stringify`。没有这三个头，业务事件直接 401。时间戳超出 7 小时（覆盖飞书 15 秒 / 5 分 / 1 小时 / 6 小时重试，再留 1 小时时钟差）视为验签失败。请求只要带了签名头，网址校验也要先通过这套验签，错误签名不能改走无签名通道。
 4. **身份**：解密后的 `header.token` 必须等于 Verification Token，`header.app_id` 必须等于该绑定的 `PILOT_FEISHU_APP_ID`。明文、不带 `encrypt` 字段的请求直接拒绝。
 5. **群 @**：`chat_type` 不是 `p2p` 时，只有 `mentions[].id.open_id` 等于 `PILOT_FEISHU_BOT_OPEN_ID` 才转发。没 @ 返回 HTTP 200，`detail=group_not_mentioned`，避免飞书把「故意丢掉」当成失败去重试。单聊不要求 @。
 6. **去重**：同一个飞书 app id + `message_id` 只转发一次。第二次返回 `action=duplicate`。响应里**不**带 `relay_capability`。
@@ -23,7 +23,8 @@ Workers 上的 `POST /feishu/<binding>/events` 用 WebCrypto 处理飞书事件�
 
 ## 未验证
 
-- **未部署**。2026-11-21 对 `https://feishu-grokbot-relay-pilot.gentleselene.workers.dev` 的公网核查：`GET /healthz` 为 200，`feishu_live_ingress.status=not_in_pilot`；`POST /feishu/pilot-jiang-sicheng/events` 为 **501**。那是旧包，不是本分支。
+- 2026-11-22 吴思春已把 commit `bb60bb7` 部署到 `feishu-grokbot-relay-pilot`（配置更新 `64ed5970`）。保存 `https://feishu-pilot.opensic.ai/feishu/pilot-jiang-sicheng/events` 时，边缘上 8 个 POST 全是 401：当时网址校验也走了业务验签。本文件描述的无签名网址校验修正**还没有部署**。本代理不部署、不读 Secret、不向飞书再发请求。
+- 2026-11-21 更早的公网核查（部署 `bb60bb7` 之前）是 `feishu_live_ingress.status=not_in_pilot`，事件路由 501。
 - **未用真实飞书应用**做过 URL 校验，也没有群消息或单聊消息打到这套解密代码上。
 - **未验证飞书侧能看见回复**。2026-11-21 15:37 北京时间那次合成入站（`correlation_id=a9d87493-c0cc-45a0-b75d-b851457ebd0b`，`reply_completed=true`，`outbound_status=dry_run`）只证明「合成入站 → 蒋思橙例程 → MCP `feishu_send_reply`」在飞书发送关闭时走通。不能当成飞书入站或飞书出站已通。
 - 附件 tar 的 SHA-256 是 `187a388ba34877b3e11a89564be4ce5485a53b5ce5a8117af0522b79fb5407e5`，与「旧包、不含已合入的 WebCrypto 入站」一致。本分支的入站是在这份源码上新写的，不是从离线增量包拷来的。
@@ -71,25 +72,27 @@ Secret 至少 8 个字符。加载时会去掉首尾空白，中间的空格保�
 5. **不要**加这些：
    - `im:message.group_msg`（群里全部消息，过宽）
    - `im:message:send_as_bot` 以及任何「以应用身份发消息」的权限。本轮发送关闭，权限也先不要开。
-6. 可用范围只加测试人和测试群。把机器人拉进那个测试群。
+6. 可用范围**先只选本人**。不要在这一步保存事件请求地址。
 7. 「事件与回调」选择**将事件发送至开发者服务器**（不要选长连接；这套 Worker 没有飞书 SDK 长连接）。
 8. 在加密策略里生成 **Encrypt Key** 和 **Verification Token**。先不要填请求地址，先不要点保存 URL。
-9. 按下一节把 Encrypt Key、Verification Token、App Secret 放进 Worker Secret。把 App ID 准备好，等部署时写入 `PILOT_FEISHU_APP_ID`（替换占位符）。
-10. 拿到机器人 open_id：应用能换 `tenant_access_token` 之后，请求 `GET https://open.feishu.cn/open-apis/bot/v3/info`，读取 `bot.open_id`（`ou_` 开头）。App Secret 和 access token 不要进日志、不要进聊天。把 open_id 交给运维写入 `PILOT_FEISHU_BOT_OPEN_ID`。
-11. **等本分支已经部署，且健康检查里上述四项不再出现在 `blockers` 里**，再回到飞书后台，把请求地址设成下面的模板并保存。保存时飞书会发一条加密的 `url_verification`。后台显示成功，才算 URL 校验通过。Worker 的 `live_feishu_verified` 不会因此变成 true。
-12. 订阅事件 **`im.message.receive_v1`**（接收消息 v2.0）。不要订群全量事件。
-13. 创建版本并发布。企业自建一般要管理员通过。权限和可用范围以发布的版本为准。
-14. 发布后用测试账号在群里 @ 机器人发一条文本，在单聊里再发一条。没 @ 的群消息应被跳过，飞书侧看不到机器人回复（出站仍关）。这一步不在本轮范围内。
+9. 按下一节把 Encrypt Key、Verification Token、App Secret 放进 Worker Secret。把 App ID 准备好，写入 `PILOT_FEISHU_APP_ID`（替换占位符）。
+10. **先做仅本人可用的首次发布**（创建版本并发布）。企业自建一般要管理员通过。这一步是为了让机器人身份存在。发布前仍然不要保存事件请求地址。
+11. 首次发布成功后，再取机器人 open_id：用 App Secret 换 `tenant_access_token`，请求 `GET https://open.feishu.cn/open-apis/bot/v3/info`，读取 `bot.open_id`（`ou_` 开头）。App Secret 和 access token 不要进日志、不要进聊天。把 open_id 交给运维写入 `PILOT_FEISHU_BOT_OPEN_ID`。没有这次发布，就还没有可查询的机器人 open_id。
+12. **等健康检查里入站四项不再出现在 `blockers` 里**，再保存请求地址（见下面的 URL）。保存时飞书发送的是加密 `url_verification`，官方不带业务签名头。Worker 应在 1 秒内只返回 `{ "challenge": "<原值>" }`。后台显示成功，才算 URL 校验通过。`live_feishu_verified` 不会因此变成 true。
+13. 订阅事件 **`im.message.receive_v1`**。不要订群全量事件。若权限或可用范围相对首次发布有变化（例如把测试群加进可用范围、把机器人拉进该群），**再发布一次**版本。
+14. 再用测试账号在群里 @ 机器人、以及单聊发文本，不在本轮范围内。飞书侧看不到机器人回复（出站仍关）。
 
 ### 事件订阅 URL 模板
 
 ```text
-https://feishu-grokbot-relay-pilot.gentleselene.workers.dev/feishu/pilot-jiang-sicheng/events
+https://feishu-pilot.opensic.ai/feishu/pilot-jiang-sicheng/events
 ```
 
-路径里的 `pilot-jiang-sicheng` 必须和 `PILOT_BINDING_ID` 一致。换域名时只改主机名，路径格式不变：`/feishu/<binding>/events`。
+路径里的 `pilot-jiang-sicheng` 必须和 `PILOT_BINDING_ID` 一致。自定义域已经绑好，本轮不改 DNS、不改邮箱。
 
-飞书在配置了 Encrypt Key 之后，推送的 body 只有 `{"encrypt":"..."}`，并带三个头：`X-Lark-Request-Timestamp`、`X-Lark-Request-Nonce`、`X-Lark-Signature`。不要用文档 FAQ 里那条不加密的 curl 来验收这条路由，那会被 `encrypt_field_required` 或验签失败拒绝。这是故意的。
+飞书保存这个地址时，配置了 Encrypt Key 的请求体只有 `{"encrypt":"..."}`。解密后应是 `challenge`、`token`、`type=url_verification` 这三个字段，示例里没有 `app_id`，也没有 `X-Lark-Signature`。官方「接收事件」里的签名校验写明**不包括请求网址校验**。网址校验要核对解密和 Verification Token，并在 1 秒内只返回 `{ "challenge": "<原值>" }`。
+
+业务事件（例如 `im.message.receive_v1`）仍然必须带 `X-Lark-Request-Timestamp`、`X-Lark-Request-Nonce`、`X-Lark-Signature`。没有这三个头，或签名不对，返回 401，不会转发。不要用文档 FAQ 里那条不加密的明文 curl 来当业务事件验收；明文没有 `encrypt` 字段，会被 `encrypt_field_required` 拒绝。
 
 ## Secret 只进 Worker Secrets
 

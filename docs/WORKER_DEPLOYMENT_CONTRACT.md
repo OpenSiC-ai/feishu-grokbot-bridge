@@ -91,6 +91,19 @@ wrangler secret put PILOT_FEISHU_VERIFICATION_TOKEN
 wrangler deploy
 ```
 
+## Code-only redeploy (do not reset vars or secrets)
+
+Production plaintext vars and secrets are already set. `wrangler deploy` **deletes vars** unless `--keep-vars` is passed. Secrets are not deleted by deploy, but this repo must not contain their values.
+
+Use `worker/wrangler.pilot-deploy.toml` only. It names the live D1 id and has **no** `[vars]` and **no** secrets. It also has no routes, so it does not change `feishu-pilot.opensic.ai` or email DNS.
+
+```bash
+cd worker
+npx wrangler deploy --config wrangler.pilot-deploy.toml --keep-vars
+```
+
+Do not deploy `wrangler.toml` as-is: its `database_id` is still `REPLACE_WITH_D1_UUID` and its `[vars]` are the safe placeholders, which would overwrite the live app id and the four safety flags.
+
 ## Out of scope (pilot)
 
 - Deploying this tree or pointing a real Feishu app at the route (see `docs/PRE_APP_CHECKLIST_ZH.md`)

@@ -26,7 +26,7 @@ feishu:
   event_subscription:
     mode: webhook
     # 本分支部署且入站不再 fail_closed 之前，不要在飞书后台保存这个地址。
-    url: https://feishu-grokbot-relay-pilot.gentleselene.workers.dev/feishu/pilot-jiang-sicheng/events
+    url: https://feishu-pilot.opensic.ai/feishu/pilot-jiang-sicheng/events
     events:
       - im.message.receive_v1
     encrypt: required

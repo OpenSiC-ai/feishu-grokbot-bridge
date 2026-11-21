@@ -56,6 +56,24 @@ export function messagePlaintext(args: {
   };
 }
 
+/** Official encrypted URL check: `{encrypt}` only, no Lark signature headers. */
+export async function unsignedEncryptedBody(plaintext: unknown, encryptKey = FEISHU_FIXTURE.encryptKey): Promise<{
+  body: string;
+  headers: Record<string, string>;
+}> {
+  return {
+    body: JSON.stringify({ encrypt: await encryptFeishuPayload(encryptKey, JSON.stringify(plaintext)) }),
+    headers: { "content-type": "application/json" },
+  };
+}
+
+export function disguisedUrlVerification(messageId: string) {
+  return {
+    ...urlVerificationPlaintext("challenge_disguised"),
+    ...messagePlaintext({ messageId, chatType: "p2p" }),
+  };
+}
+
 export async function signedEncryptedBody(args: {
   plaintext: unknown;
   encryptKey?: string;

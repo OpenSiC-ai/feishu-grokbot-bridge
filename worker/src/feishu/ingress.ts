@@ -27,15 +27,28 @@ function header(request: Request, name: string): string {
   return (request.headers.get(name) ?? "").trim();
 }
 
+type SignatureHeaders = {
+  timestamp: string;
+  nonce: string;
+  signature: string;
+  /** True when any of the three Lark signature headers is non-empty. */
+  present: boolean;
+};
+
+function signatureHeaders(request: Request): SignatureHeaders {
+  const timestamp = header(request, "x-lark-request-timestamp");
+  const nonce = header(request, "x-lark-request-nonce");
+  const signature = header(request, "x-lark-signature").toLowerCase();
+  return { timestamp, nonce, signature, present: Boolean(timestamp || nonce || signature) };
+}
+
 async function signatureOk(args: {
-  request: Request;
+  headers: SignatureHeaders;
   rawBody: string;
   encryptKey: string;
   nowMs: number;
 }): Promise<boolean> {
-  const timestamp = header(args.request, "x-lark-request-timestamp");
-  const nonce = header(args.request, "x-lark-request-nonce");
-  const signature = header(args.request, "x-lark-signature").toLowerCase();
+  const { timestamp, nonce, signature } = args.headers;
   if (!/^[0-9]{10}$/.test(timestamp)) return false;
   if (nonce.length < 1 || nonce.length > 128) return false;
   if (!/^[0-9a-f]{64}$/.test(signature)) return false;
@@ -43,6 +56,20 @@ async function signatureOk(args: {
   if (Math.abs(nowSec - Number(timestamp)) > SIGNATURE_MAX_SKEW_SEC) return false;
   const expected = await feishuSignatureHex(timestamp, nonce, args.encryptKey, args.rawBody);
   return timingSafeEqualString(expected, signature);
+}
+
+/**
+ * Official URL check (发送事件至开发者服务器 → 响应处理示例).
+ * Encrypted body decrypts to exactly challenge + token + type=url_verification.
+ * The signature section says checks apply to events, 「不包括请求网址校验」.
+ * Extra keys are not this shape: a business event cannot borrow `type` to skip signing.
+ */
+function isOfficialUrlVerification(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  const keys = Object.keys(payload);
+  if (keys.length !== 3) return false;
+  if (!keys.includes("challenge") || !keys.includes("token") || !keys.includes("type")) return false;
+  return (payload as { type?: unknown }).type === "url_verification";
 }
 
 function tokensMatch(provided: unknown, expected: string): boolean {
@@ -92,7 +119,8 @@ export async function handleFeishuEventsRequest(args: FeishuIngressArgs): Promis
     return jsonResponse({ error: "body_too_large" }, 413);
   }
 
-  if (!(await signatureOk({ request: args.request, rawBody, encryptKey, nowMs }))) {
+  const sig = signatureHeaders(args.request);
+  if (sig.present && !(await signatureOk({ headers: sig, rawBody, encryptKey, nowMs }))) {
     return jsonResponse({ error: "signature_invalid" }, 401);
   }
 
@@ -137,7 +165,7 @@ export async function handleFeishuEventsRequest(args: FeishuIngressArgs): Promis
     event?: unknown;
   };
 
-  if (record.type === "url_verification") {
+  if (isOfficialUrlVerification(payload)) {
     if (!tokensMatch(record.token, verificationToken)) {
       return jsonResponse({ error: "verification_token_mismatch" }, 401);
     }
@@ -146,6 +174,14 @@ export async function handleFeishuEventsRequest(args: FeishuIngressArgs): Promis
     }
     console.log(safeJsonForLog({ msg: "feishu_ingress", binding_id: binding.bindingId, action: "url_verification" }));
     return jsonResponse({ challenge: record.challenge });
+  }
+
+  if (!sig.present) {
+    return jsonResponse({ error: "signature_invalid" }, 401);
+  }
+
+  if (record.type === "url_verification") {
+    return jsonResponse({ error: "url_verification_rejected" }, 400);
   }
 
   if (record.schema !== "2.0" || !record.header || typeof record.header !== "object") {
