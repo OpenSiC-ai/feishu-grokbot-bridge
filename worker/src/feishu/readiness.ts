@@ -1,0 +1,55 @@
+import type { BindingConfig, RelayConfig } from "../config";
+
+/** Shipped placeholder in wrangler.toml. A real Feishu app id looks like cli_xxx. */
+export const FEISHU_PLACEHOLDER_APP_ID = "pilot-feishu-app-placeholder";
+
+const APP_ID_RE = /^cli_[A-Za-z0-9]{4,64}$/;
+const BOT_OPEN_ID_RE = /^ou_[A-Za-z0-9]{4,64}$/;
+const MIN_SECRET_LENGTH = 8;
+
+export type FeishuIngressStatus = "fail_closed" | "configured_unverified";
+
+export type FeishuIngressReadiness = {
+  status: FeishuIngressStatus;
+  /** This process never reports a live Feishu connection. URL check success is Feishu's console, not this flag. */
+  live_feishu_verified: false;
+  blockers: string[];
+  detail: string;
+};
+
+function usableSecret(value: string | undefined): boolean {
+  return Boolean(value && value.length >= MIN_SECRET_LENGTH);
+}
+
+function appIdReady(appId: string | undefined): boolean {
+  return Boolean(appId && appId !== FEISHU_PLACEHOLDER_APP_ID && APP_ID_RE.test(appId));
+}
+
+export function describeFeishuIngress(config: RelayConfig, binding?: BindingConfig): FeishuIngressReadiness {
+  const target = binding ?? config.bindings[0];
+  const blockers: string[] = [];
+  if (!usableSecret(config.feishuEncryptKey)) blockers.push("PILOT_FEISHU_ENCRYPT_KEY");
+  if (!usableSecret(config.feishuVerificationToken)) blockers.push("PILOT_FEISHU_VERIFICATION_TOKEN");
+  if (!appIdReady(target?.feishuAppId)) blockers.push("PILOT_FEISHU_APP_ID");
+  if (!config.feishuBotOpenId || !BOT_OPEN_ID_RE.test(config.feishuBotOpenId)) {
+    blockers.push("PILOT_FEISHU_BOT_OPEN_ID");
+  }
+
+  if (blockers.length > 0) {
+    return {
+      status: "fail_closed",
+      live_feishu_verified: false,
+      blockers,
+      detail:
+        "Required Feishu ingress settings are missing or still placeholders. The events route is fail-closed. This is not a live Feishu connection.",
+    };
+  }
+
+  return {
+    status: "configured_unverified",
+    live_feishu_verified: false,
+    blockers: [],
+    detail:
+      "Encrypt key, verification token, app id, and bot open_id are present. live_feishu_verified stays false; no Feishu handshake is claimed.",
+  };
+}

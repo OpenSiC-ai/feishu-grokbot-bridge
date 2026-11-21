@@ -1,0 +1,27 @@
+function base64url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+export function newCapabilityToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return `rcap_${base64url(bytes)}`;
+}
+
+export function newCorrelationId(): string {
+  return crypto.randomUUID();
+}
+
+export function inboundDedupKey(feishuAppId: string, messageId: string): string {
+  return `in:${feishuAppId}:${messageId}`;
+}
+
+export function dispatchDedupKey(feishuAppId: string, messageId: string): string {
+  return `wh:${feishuAppId}:${messageId}`;
+}
+
+export function outboundDedupKey(capabilityToken: string): string {
+  return `out:${capabilityToken}:single`;
+}

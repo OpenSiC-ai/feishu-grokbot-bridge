@@ -1,0 +1,253 @@
+import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
+import type { OutboundClaim, RelayStore } from "./relay-store";
+
+function rowToContext(row: Record<string, unknown>): RelayContext {
+  return {
+    capabilityToken: String(row.capability_token),
+    correlationId: row.correlation_id ? String(row.correlation_id) : undefined,
+    bindingId: String(row.binding_id),
+    feishuAppId: String(row.feishu_app_id),
+    grokBotId: row.grok_bot_id ? String(row.grok_bot_id) : undefined,
+    chatId: String(row.chat_id),
+    chatKind: row.chat_kind === "p2p" ? "p2p" : "group",
+    messageId: String(row.message_id),
+    rootId: row.root_id ? String(row.root_id) : undefined,
+    parentId: row.parent_id ? String(row.parent_id) : undefined,
+    senderOpenId: String(row.sender_open_id),
+    tenantKey: row.tenant_key ? String(row.tenant_key) : undefined,
+    userText: String(row.user_text),
+    createdAtMs: Number(row.created_at_ms),
+    expiresAtMs: Number(row.expires_at_ms),
+    mentionedBot: Boolean(row.mentioned_bot),
+    replyCompleted: Boolean(row.reply_completed),
+  };
+}
+
+export class D1RelayStore implements RelayStore {
+  constructor(private readonly db: D1Database) {}
+
+  conversationKey(bindingId: string, chatId: string, senderOpenId: string, rootId?: string): string {
+    return `${bindingId}:${chatId}:${rootId ?? "root"}:${senderOpenId}`;
+  }
+
+  async putContext(ctx: RelayContext): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT OR REPLACE INTO capabilities (
+          capability_token, correlation_id, binding_id, feishu_app_id, grok_bot_id, chat_id, chat_kind,
+          message_id, root_id, parent_id, sender_open_id, tenant_key, user_text,
+          mentioned_bot, created_at_ms, expires_at_ms, reply_completed
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .bind(
+        ctx.capabilityToken,
+        ctx.correlationId ?? null,
+        ctx.bindingId,
+        ctx.feishuAppId,
+        ctx.grokBotId ?? null,
+        ctx.chatId,
+        ctx.chatKind,
+        ctx.messageId,
+        ctx.rootId ?? null,
+        ctx.parentId ?? null,
+        ctx.senderOpenId,
+        ctx.tenantKey ?? null,
+        ctx.userText,
+        ctx.mentionedBot ? 1 : 0,
+        ctx.createdAtMs,
+        ctx.expiresAtMs,
+        ctx.replyCompleted ? 1 : 0
+      )
+      .run();
+  }
+
+  async getContext(token: string, nowMs: number): Promise<RelayContext | undefined> {
+    const row = await this.db.prepare(`SELECT * FROM capabilities WHERE capability_token = ?`).bind(token).first();
+    if (!row) return undefined;
+    const rec = row as Record<string, unknown>;
+    if (Number(rec.expires_at_ms) <= nowMs) {
+      await this.deleteContext(token);
+      return undefined;
+    }
+    return rowToContext(rec);
+  }
+
+  async getContextByCorrelation(correlationId: string, nowMs: number): Promise<RelayContext | undefined> {
+    const row = await this.db
+      .prepare(`SELECT * FROM capabilities WHERE correlation_id = ? ORDER BY created_at_ms DESC LIMIT 1`)
+      .bind(correlationId)
+      .first();
+    if (!row) return undefined;
+    const rec = row as Record<string, unknown>;
+    if (Number(rec.expires_at_ms) <= nowMs) return undefined;
+    return rowToContext(rec);
+  }
+
+  async deleteContext(token: string): Promise<void> {
+    await this.db.prepare(`DELETE FROM capabilities WHERE capability_token = ?`).bind(token).run();
+  }
+
+  async markReplyCompleted(capabilityToken: string, nowMs: number): Promise<boolean> {
+    const res = await this.db
+      .prepare(
+        `UPDATE capabilities SET reply_completed = 1 WHERE capability_token = ? AND reply_completed = 0 AND expires_at_ms > ?`
+      )
+      .bind(capabilityToken, nowMs)
+      .run();
+    return (res.meta.changes ?? 0) === 1;
+  }
+
+  async appendTurn(
+    bindingId: string,
+    chatId: string,
+    senderOpenId: string,
+    rootId: string | undefined,
+    turn: { role: "user" | "assistant"; text: string }
+  ): Promise<void> {
+    const scopeKey = this.conversationKey(bindingId, chatId, senderOpenId, rootId);
+    const maxRow = await this.db
+      .prepare(`SELECT MAX(seq) AS m FROM conversation_turns WHERE scope_key = ?`)
+      .bind(scopeKey)
+      .first<{ m: number | null }>();
+    const next = (maxRow?.m ?? -1) + 1;
+    await this.db
+      .prepare(`INSERT INTO conversation_turns (scope_key, seq, turn_line) VALUES (?,?,?)`)
+      .bind(scopeKey, next, `${turn.role}:${turn.text}`)
+      .run();
+    const countRow = await this.db
+      .prepare(`SELECT COUNT(*) AS c FROM conversation_turns WHERE scope_key = ?`)
+      .bind(scopeKey)
+      .first<{ c: number }>();
+    if ((countRow?.c ?? 0) > 40) {
+      await this.db
+        .prepare(
+          `DELETE FROM conversation_turns WHERE scope_key = ?1 AND seq NOT IN (
+            SELECT seq FROM conversation_turns WHERE scope_key = ?1 ORDER BY seq DESC LIMIT 40
+          )`
+        )
+        .bind(scopeKey)
+        .run();
+    }
+  }
+
+  async getTurns(
+    bindingId: string,
+    chatId: string,
+    senderOpenId: string,
+    rootId?: string
+  ): Promise<string[]> {
+    const scopeKey = this.conversationKey(bindingId, chatId, senderOpenId, rootId);
+    const { results } = await this.db
+      .prepare(`SELECT turn_line FROM conversation_turns WHERE scope_key = ? ORDER BY seq ASC`)
+      .bind(scopeKey)
+      .all<{ turn_line: string }>();
+    return (results ?? []).map((r) => r.turn_line);
+  }
+
+  async popLastTurn(
+    bindingId: string,
+    chatId: string,
+    senderOpenId: string,
+    rootId: string | undefined,
+    role: "user" | "assistant"
+  ): Promise<void> {
+    const scopeKey = this.conversationKey(bindingId, chatId, senderOpenId, rootId);
+    const row = await this.db
+      .prepare(`SELECT seq, turn_line FROM conversation_turns WHERE scope_key = ? ORDER BY seq DESC LIMIT 1`)
+      .bind(scopeKey)
+      .first<{ seq: number; turn_line: string }>();
+    if (!row?.turn_line.startsWith(`${role}:`)) return;
+    await this.db.prepare(`DELETE FROM conversation_turns WHERE scope_key = ? AND seq = ?`).bind(scopeKey, row.seq).run();
+  }
+
+  async markInboundOnce(key: string, ttlMs: number, nowMs: number): Promise<boolean> {
+    await this.db.prepare(`DELETE FROM inbound_dedup WHERE expires_at_ms <= ?`).bind(nowMs).run();
+    const res = await this.db
+      .prepare(`INSERT OR IGNORE INTO inbound_dedup (dedup_key, expires_at_ms) VALUES (?, ?)`)
+      .bind(key, nowMs + ttlMs)
+      .run();
+    return (res.meta.changes ?? 0) === 1;
+  }
+
+  async releaseInboundDedup(key: string): Promise<void> {
+    await this.db.prepare(`DELETE FROM inbound_dedup WHERE dedup_key = ?`).bind(key).run();
+  }
+
+  async recordDispatch(record: DispatchRecord): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT OR REPLACE INTO dispatch_records (idempotency_key, status, http_status, at_ms) VALUES (?,?,?,?)`
+      )
+      .bind(record.idempotencyKey, record.status, record.httpStatus ?? null, record.atMs)
+      .run();
+  }
+
+  async getDispatch(key: string): Promise<DispatchRecord | undefined> {
+    const row = await this.db.prepare(`SELECT * FROM dispatch_records WHERE idempotency_key = ?`).bind(key).first();
+    if (!row) return undefined;
+    const rec = row as Record<string, unknown>;
+    return {
+      idempotencyKey: String(rec.idempotency_key),
+      status: rec.status as DispatchRecord["status"],
+      httpStatus: rec.http_status != null ? Number(rec.http_status) : undefined,
+      atMs: Number(rec.at_ms),
+    };
+  }
+
+  private async isReplyCompleted(capabilityToken: string): Promise<boolean> {
+    const row = await this.db
+      .prepare(`SELECT reply_completed FROM capabilities WHERE capability_token = ?`)
+      .bind(capabilityToken)
+      .first<{ reply_completed?: number }>();
+    return Boolean(row?.reply_completed);
+  }
+
+  async tryClaimOutbound(record: OutboundSendRecord): Promise<OutboundClaim> {
+    if (await this.isReplyCompleted(record.capabilityToken)) return "capability_consumed";
+    const prior = await this.getOutbound(record.idempotencyKey);
+    if (prior) {
+      if (prior.status === "pending") return "in_flight";
+      if (prior.status === "failed") {
+        await this.db
+          .prepare(`UPDATE outbound_records SET status = 'pending', at_ms = ? WHERE idempotency_key = ?`)
+          .bind(record.atMs, record.idempotencyKey)
+          .run();
+        return "claimed";
+      }
+      return "duplicate";
+    }
+    const res = await this.db
+      .prepare(
+        `INSERT OR IGNORE INTO outbound_records (idempotency_key, capability_token, status, at_ms) VALUES (?,?,?,?)`
+      )
+      .bind(record.idempotencyKey, record.capabilityToken, "pending", record.atMs)
+      .run();
+    if ((res.meta.changes ?? 0) !== 1) {
+      const again = await this.getOutbound(record.idempotencyKey);
+      if (again?.status === "pending") return "in_flight";
+      return "duplicate";
+    }
+    return "claimed";
+  }
+
+  async recordOutbound(record: OutboundSendRecord): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT OR REPLACE INTO outbound_records (idempotency_key, capability_token, status, at_ms) VALUES (?,?,?,?)`
+      )
+      .bind(record.idempotencyKey, record.capabilityToken, record.status, record.atMs)
+      .run();
+  }
+
+  async getOutbound(key: string): Promise<OutboundSendRecord | undefined> {
+    const row = await this.db.prepare(`SELECT * FROM outbound_records WHERE idempotency_key = ?`).bind(key).first();
+    if (!row) return undefined;
+    const rec = row as Record<string, unknown>;
+    return {
+      idempotencyKey: String(rec.idempotency_key),
+      capabilityToken: String(rec.capability_token),
+      status: rec.status as OutboundSendRecord["status"],
+      atMs: Number(rec.at_ms),
+    };
+  }
+}

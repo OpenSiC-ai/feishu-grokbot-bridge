@@ -1,1 +1,30 @@
 # feishu-grokbot-bridge
+
+OpenSiC 飞书与既有 Grok Bot 的桥。本分支落地的是 Cloudflare Workers 试点，不是 Node SDK 那一版。
+
+试点 Worker 名称 `feishu-grokbot-relay-pilot`。一个飞书应用对应一个已经存在的 Grok Bot。当前试点绑定是 `pilot-jiang-sicheng`，Bot 为蒋思橙 `3d97dad9-8a42-4cce-8c47-45d2bb72906d`。不要把 xAI 的模型 API 当成这条 Bot 的消息接口。
+
+## 本分支有什么
+
+- `worker/`：Workers 运行时。在附件试点包（SHA-256 `187a388b…`，与线上仍在跑的 501 版本相符）之上，补了 WebCrypto 飞书事件入站。
+- `POST /feishu/<binding>/events`：签名、解密、URL 校验、Verification Token、`app_id`、群 @、`message_id` 去重。
+- 缺 Encrypt Key、Verification Token、真实 `cli_` App ID 或机器人 `ou_` open_id 时，该路由 **503 失败关闭**。健康检查用 `feishu_crypto_ingress.status` 说明这件事，`live_feishu_verified` 固定为 false。
+- 默认仍然是：`RELAY_DRY_RUN=true`，`RELAY_FEISHU_EGRESS_LIVE=false`，`RELAY_GROK_DISPATCH_LIVE=false`，`ENABLE_PILOT_SYNTHETIC_INGRESS=false`。
+
+线上 `https://feishu-grokbot-relay-pilot.gentleselene.workers.dev` 在 2026-11-21 核查时仍是旧包：`/feishu/.../events` 返回 501。本分支没有部署。
+
+## 文档
+
+- [docs/PRE_APP_CHECKLIST_ZH.md](docs/PRE_APP_CHECKLIST_ZH.md)：已实现、未验证、部署前缺的 Secret、Aaron 建飞书应用的步骤。
+- [docs/FEISHU_CONNECTOR_TEMPLATE_ZH.md](docs/FEISHU_CONNECTOR_TEMPLATE_ZH.md)：连接器占位。本轮不创建真实应用。
+- [docs/WORKER_DEPLOYMENT_CONTRACT.md](docs/WORKER_DEPLOYMENT_CONTRACT.md)：部署合同。代理不执行 `wrangler deploy`。
+
+## 测试
+
+```bash
+cd worker
+npm ci
+npm test
+```
+
+`npm test` 先跑 Node 上的 WebCrypto 单测，再跑 `wrangler unstable_dev`（workerd + 本地 D1）。测试夹具写在 `wrangler.vitest-feishu-ingress.toml`，不是线上 Secret。

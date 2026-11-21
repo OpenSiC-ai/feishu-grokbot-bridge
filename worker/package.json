@@ -1,0 +1,29 @@
+{
+  "name": "feishu-grokbot-relay-worker",
+  "version": "0.2.0-pilot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "wrangler deploy --dry-run --outdir=dist-bundle",
+    "dev": "wrangler dev",
+    "test": "vitest run --config vitest.config.ts && vitest run --config vitest.worker-runtime.config.ts",
+    "test:unit": "vitest run --config vitest.config.ts",
+    "test:worker": "vitest run --config vitest.worker.config.ts",
+    "d1:migrate:local": "wrangler d1 migrations apply RELAY_DB --local",
+    "d1:migrate:vitest-all": "wrangler d1 migrations apply RELAY_DB --local --config wrangler.vitest.toml && wrangler d1 migrations apply RELAY_DB --local --config wrangler.vitest-ttl.toml && wrangler d1 migrations apply RELAY_DB --local --config wrangler.vitest-ingress-off.toml && wrangler d1 migrations apply RELAY_DB --local --config wrangler.vitest-feishu-on.toml && wrangler d1 migrations apply RELAY_DB --local --config wrangler.vitest-feishu-ingress.toml",
+    "d1:migrate:remote": "echo 'Ops: Wu SiChun runs wrangler d1 migrations apply RELAY_DB --remote'"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.3.1",
+    "agents": "0.34.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.9.7",
+    "@cloudflare/workers-types": "^4.20251121.0",
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9",
+    "wrangler": "^4.49.0"
+  }
+}
