@@ -105,7 +105,11 @@ export class MemoryRelayStore implements RelayStore {
     if (ctx?.replyCompleted) return "capability_consumed";
     const prior = this.outboundByKey.get(record.idempotencyKey);
     if (prior) {
-      if (prior.status === "pending") return "in_flight";
+      if (prior.status === "pending") {
+        if (record.atMs - prior.atMs < 60_000) return "in_flight";
+        return "unknown_outcome";
+      }
+      if (prior.status === "unknown") return "unknown_outcome";
       if (prior.status === "failed") {
         this.outboundByKey.set(record.idempotencyKey, { ...record, status: "pending" });
         return "claimed";

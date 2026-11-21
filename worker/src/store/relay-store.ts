@@ -1,6 +1,6 @@
 import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
 
-export type OutboundClaim = "claimed" | "duplicate" | "in_flight" | "capability_consumed";
+export type OutboundClaim = "claimed" | "duplicate" | "in_flight" | "capability_consumed" | "unknown_outcome";
 
 export interface RelayStore {
   putContext(ctx: RelayContext): Promise<void>;

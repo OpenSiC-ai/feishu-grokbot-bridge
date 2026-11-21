@@ -206,7 +206,11 @@ export class D1RelayStore implements RelayStore {
     if (await this.isReplyCompleted(record.capabilityToken)) return "capability_consumed";
     const prior = await this.getOutbound(record.idempotencyKey);
     if (prior) {
-      if (prior.status === "pending") return "in_flight";
+      if (prior.status === "pending") {
+        if (record.atMs - prior.atMs < 60_000) return "in_flight";
+        return "unknown_outcome";
+      }
+      if (prior.status === "unknown") return "unknown_outcome";
       if (prior.status === "failed") {
         await this.db
           .prepare(`UPDATE outbound_records SET status = 'pending', at_ms = ? WHERE idempotency_key = ?`)

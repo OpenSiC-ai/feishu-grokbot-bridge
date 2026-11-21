@@ -16,4 +16,4 @@ npm run dev   # after D1 local + secrets in .dev.vars (gitignored)
 - MCP bearer gates network access, **not** which Grok Bot is calling.
 - `relay_capability` authorizes reply target only (one successful reply per wake, TTL, dedup).
 - Feishu crypto ingress is implemented with WebCrypto (`/feishu/<binding>/events`). Without Encrypt Key, Verification Token, a real `cli_` app id, and bot open_id the route is **503 fail-closed**. It does not report a live Feishu connection.
-- Feishu send stays off unless `RELAY_DRY_RUN=false` and `RELAY_FEISHU_EGRESS_LIVE=true`. Live `im.message.create` is still not wired (`feishu_live_egress_not_supported_on_workers_pilot`).
+- Feishu send stays off unless `RELAY_DRY_RUN=false` and `RELAY_FEISHU_EGRESS_LIVE=true`. Live send replies to the stored `message_id` only (`im/v1/messages/:message_id/reply`). Incomplete config fail-closes with no token request.

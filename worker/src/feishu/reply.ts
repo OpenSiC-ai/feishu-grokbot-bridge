@@ -7,28 +7,165 @@ export type FeishuSendResult = {
   suppressed?: string;
   feishuMessageId?: string;
   error?: string;
+  /** Set when the reply may have reached Feishu. Callers must not send again. */
+  outcome?: "unknown";
 };
 
 export type FeishuReplyDeps = {
   egressLive: boolean;
+  fetchImpl?: typeof fetch;
+  tokenTimeoutMs?: number;
+  replyTimeoutMs?: number;
 };
 
+const FEISHU_ORIGINS = new Set(["https://open.feishu.cn", "https://open.larksuite.com"]);
+const MESSAGE_ID_RE = /^om_[A-Za-z0-9]{8,128}$/;
+const APP_ID_RE = /^cli_[A-Za-z0-9]{4,64}$/;
+const MAX_TEXT = 20_000;
+
 /**
- * Worker pilot: Feishu `im.message.create` is not wired on Workers (no Lark Node SDK).
- * Egress remains config-gated; live Feishu API is a future stage with WebCrypto + REST.
+ * Reply to the message id stored on the capability. Official API:
+ * POST /open-apis/im/v1/messages/:message_id/reply
+ * https://open.feishu.cn/document/server-docs/im-v1/message/reply
+ * The caller cannot choose chat_id or open_id.
  */
 export async function sendFeishuTextReply(
-  _binding: BindingConfig,
-  _ctx: RelayContext,
-  _text: string,
+  binding: BindingConfig,
+  ctx: RelayContext,
+  text: string,
   deps: FeishuReplyDeps
 ): Promise<FeishuSendResult> {
   if (!deps.egressLive) {
     return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled" };
   }
-  return {
-    ok: false,
-    dryRun: false,
-    error: "feishu_live_egress_not_supported_on_workers_pilot",
-  };
+
+  const origin = feishuOrigin(binding.feishuDomain);
+  const secret = binding.feishuAppSecret?.trim() ?? "";
+  if (!origin || !APP_ID_RE.test(binding.feishuAppId) || secret.length < 8) {
+    return { ok: false, dryRun: false, error: "feishu_egress_not_configured" };
+  }
+  if (!MESSAGE_ID_RE.test(ctx.messageId)) {
+    return { ok: false, dryRun: false, error: "feishu_reply_target_invalid" };
+  }
+  const replyText = text.trim();
+  if (!replyText) return { ok: false, dryRun: false, error: "empty_text" };
+  if (replyText.length > MAX_TEXT) return { ok: false, dryRun: false, error: "text_too_long" };
+
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const tokenTimeout = deps.tokenTimeoutMs ?? 4_000;
+  const replyTimeout = deps.replyTimeoutMs ?? 8_000;
+
+  const token = await fetchTenantToken(fetchImpl, origin, binding.feishuAppId, secret, tokenTimeout);
+  if (!token.ok) return { ok: false, dryRun: false, error: "feishu_token_failed" };
+
+  const uuid = (await sha256Hex(ctx.capabilityToken)).slice(0, 50);
+  const replyUrl = `${origin}/open-apis/im/v1/messages/${encodeURIComponent(ctx.messageId)}/reply`;
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(
+      fetchImpl,
+      replyUrl,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token.token}`,
+          "Content-Type": "application/json; charset=utf-8",
+        },
+        body: JSON.stringify({
+          msg_type: "text",
+          content: JSON.stringify({ text: replyText }),
+          uuid,
+        }),
+      },
+      replyTimeout
+    );
+  } catch {
+    return { ok: false, dryRun: false, error: "feishu_reply_unknown", outcome: "unknown" };
+  }
+
+  if (response.status === 429) {
+    return { ok: false, dryRun: false, error: "feishu_rate_limited" };
+  }
+  if (response.status >= 500 || response.status === 408) {
+    return { ok: false, dryRun: false, error: "feishu_reply_unknown", outcome: "unknown" };
+  }
+
+  let payload: { code?: unknown; data?: { message_id?: unknown } };
+  try {
+    payload = (await response.json()) as { code?: unknown; data?: { message_id?: unknown } };
+  } catch {
+    return { ok: false, dryRun: false, error: "feishu_reply_unknown", outcome: "unknown" };
+  }
+  if (payload.code !== 0) {
+    return { ok: false, dryRun: false, error: "feishu_api_error" };
+  }
+  const feishuMessageId = typeof payload.data?.message_id === "string" ? payload.data.message_id : undefined;
+  return { ok: true, dryRun: false, feishuMessageId };
+}
+
+function feishuOrigin(domain: string | undefined): string | undefined {
+  const origin = (domain ?? "").trim().replace(/\/+$/, "");
+  if (FEISHU_ORIGINS.has(origin)) return origin;
+  try {
+    const url = new URL(origin);
+    const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+    if (url.protocol === "http:" && loopback && url.port) return url.origin;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+async function fetchTenantToken(
+  fetchImpl: typeof fetch,
+  origin: string,
+  appId: string,
+  appSecret: string,
+  timeoutMs: number
+): Promise<{ ok: true; token: string } | { ok: false }> {
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(
+      fetchImpl,
+      `${origin}/open-apis/auth/v3/tenant_access_token/internal`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+      },
+      timeoutMs
+    );
+  } catch {
+    return { ok: false };
+  }
+  if (!response.ok) return { ok: false };
+  try {
+    const payload = (await response.json()) as { code?: unknown; tenant_access_token?: unknown };
+    if (payload.code !== 0 || typeof payload.tenant_access_token !== "string" || !payload.tenant_access_token) {
+      return { ok: false };
+    }
+    return { ok: true, token: payload.tenant_access_token };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchImpl(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

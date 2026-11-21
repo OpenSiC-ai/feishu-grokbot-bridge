@@ -11,6 +11,7 @@ export default defineConfig({
       "test/worker-runtime.unstable-dev.test.ts",
       "test/worker-runtime-env.test.ts",
       "test/feishu-ingress.unstable-dev.test.ts",
+      "test/feishu-egress.unstable-dev.test.ts",
     ],
     environment: "node",
     testTimeout: 120_000,

@@ -112,7 +112,7 @@ describe("worker runtime env matrix (unstable_dev)", () => {
     }, 120_000);
     afterAll(async () => worker?.stop());
 
-    it("returns not_supported error", async () => {
+    it("fail-closes when live egress has no real app id or secret", async () => {
       const ingress = await worker.fetch(`${workerOrigin(worker)}/pilot/synthetic-ingress`, {
         method: "POST",
         headers: { Authorization: `Bearer ${BEARER}`, "content-type": "application/json" },
@@ -134,7 +134,7 @@ describe("worker runtime env matrix (unstable_dev)", () => {
       expect(call.isError).toBe(true);
       const block = call.content?.find((c) => c.type === "text");
       if (block?.type === "text") {
-        expect(JSON.parse(block.text).error).toBe("feishu_live_egress_not_supported_on_workers_pilot");
+        expect(JSON.parse(block.text).error).toBe("feishu_egress_not_configured");
       }
       await client.close();
     });

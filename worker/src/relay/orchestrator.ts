@@ -163,6 +163,10 @@ export class RelayOrchestrator {
     if (!binding) return { ok: false, error: "binding_not_found" };
     if (binding.feishuAppId !== ctx.feishuAppId) return { ok: false, error: "tenant_mismatch" };
 
+    const trimmed = args.text.trim();
+    if (!trimmed) return { ok: false, error: "empty_text" };
+    if (trimmed.length > 20_000) return { ok: false, error: "text_too_long" };
+
     if (ctx.replyCompleted) {
       return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
     }
@@ -177,24 +181,31 @@ export class RelayOrchestrator {
     if (claim === "capability_consumed") {
       return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
     }
+    if (claim === "unknown_outcome") {
+      return { ok: false, duplicate: true, error: "feishu_reply_unknown" };
+    }
     if (claim === "duplicate") {
       const prior = await this.deps.store.getOutbound(outKey);
+      if (prior?.status === "unknown") {
+        return { ok: false, duplicate: true, error: "feishu_reply_unknown" };
+      }
       return { ok: true, duplicate: true, dryRun: prior?.status === "dry_run" };
     }
     if (claim === "in_flight") return { ok: false, error: "reply_in_flight" };
 
-    const send = await sendFeishuTextReply(binding, ctx, args.text, {
+    const send = await sendFeishuTextReply(binding, ctx, trimmed, {
       egressLive: feishuEgressLive(this.deps.config),
+      fetchImpl: this.deps.fetchImpl,
     });
 
     if (!send.ok) {
       await this.deps.store.recordOutbound({
         idempotencyKey: outKey,
         capabilityToken: args.capabilityToken,
-        status: "failed",
+        status: send.outcome === "unknown" ? "unknown" : "failed",
         atMs: now,
       });
-      return { ok: false, error: send.error ?? "send_failed" };
+      return { ok: false, error: publicReplyError(send.error) };
     }
 
     await this.deps.store.markReplyCompleted(args.capabilityToken, now);
@@ -207,9 +218,25 @@ export class RelayOrchestrator {
 
     await this.deps.store.appendTurn(binding.bindingId, ctx.chatId, ctx.senderOpenId, ctx.rootId, {
       role: "assistant",
-      text: args.text,
+      text: trimmed,
     });
 
     return { ok: true, dryRun: send.dryRun, suppressed: send.suppressed };
   }
+}
+
+const PUBLIC_REPLY_ERRORS = new Set([
+  "feishu_egress_not_configured",
+  "feishu_reply_target_invalid",
+  "feishu_token_failed",
+  "feishu_api_error",
+  "feishu_rate_limited",
+  "feishu_reply_unknown",
+  "empty_text",
+  "text_too_long",
+]);
+
+function publicReplyError(error: string | undefined): string {
+  if (error && PUBLIC_REPLY_ERRORS.has(error)) return error;
+  return "feishu_api_error";
 }

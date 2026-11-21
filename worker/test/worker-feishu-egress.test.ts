@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 const BEARER = "test-mcp-bearer-secret-32chars";
 
 describe("Feishu egress flag on but Workers denies live send", () => {
-  it("returns feishu_live_egress_not_supported_on_workers_pilot", async () => {
+  it("fail-closes live egress when the Feishu app is not configured", async () => {
     const health = await SELF.fetch("http://relay-vitest.example/healthz");
     const h = (await health.json()) as { feishu_egress_live: boolean; masterDryRun: boolean };
     expect(h.masterDryRun).toBe(false);
@@ -40,7 +40,7 @@ describe("Feishu egress flag on but Workers denies live send", () => {
     const block = call.content?.find((c) => c.type === "text");
     if (block?.type === "text") {
       const parsed = JSON.parse(block.text) as { error?: string };
-      expect(parsed.error).toBe("feishu_live_egress_not_supported_on_workers_pilot");
+      expect(parsed.error).toBe("feishu_egress_not_configured");
     }
     await client.close();
   });
