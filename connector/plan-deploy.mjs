@@ -110,6 +110,7 @@ export function planDeploy({ mode, existingBindings, additions }) {
     absent_baseline: mode === "pilot-update" ? PILOT_BASELINE_NAMES.filter((name) => !existing.includes(name)) : [],
     does_not_send: ["observability", "logpush"],
     secret_values_included: false,
+    manual_not_bound: mode === "init" ? ["RELAY_DB", "secrets"] : [],
   };
 }
 

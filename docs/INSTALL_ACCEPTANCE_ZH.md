@@ -26,8 +26,8 @@ node connector/drill-install.mjs
 
 ## 本次离线结果
 
-`cd worker && npm test` 退出码 0。Node 10 个文件 45 项。workerd `unstable_dev` 5 个文件 23 项。合计 68 项通过，0 失败。其中 `feishu-multibinding.unstable-dev.test.ts` 打的是 Worker 的 HTTP 入口，不是只跑解析器。它看到同一 Grok Bot id 下两条飞书入口的 webhook 路径、`binding_id`、群 `chat_id`、线程 `root_id` 和 `prior_turns` 分开，并且 capability 换 token 时用的是自己的 app id、app secret 和 message id。Grok 例程自己有没有按 `prior_turns` 记上下文，没有验证。这 68 项不是独立验收从 bundle 抽函数的那 33 项，也不是真实飞书往返。
+`cd worker && npm test` 退出码 0。Node 11 个文件 46 项。workerd `unstable_dev` 5 个文件 23 项。合计 69 项通过，0 失败。其中 `feishu-multibinding.unstable-dev.test.ts` 打的是 Worker 的 HTTP 入口。`offline-isolate.test.ts` 用 `D1RelayStore` 和 `worker/migrations/0001_relay_schema.sql` 在本机 sqlite 上检查 webhook `prior_turns`。Grok 例程自己有没有按 `prior_turns` 记上下文，没有验证。这 69 项不是独立验收从 bundle 抽函数的那一套，也不是真实飞书往返。
 
 `node connector/drill-install.mjs` 退出码 0：`example_errors` 为空，`bad_secret_rejected=true`，`real_account_config_verified=false`。
 
-`npx wrangler deploy --dry-run --keep-vars --config wrangler.pilot-deploy.toml` 退出码 0，只打印 D1，没有上传。模块 SHA-256 `7e3a58859de2c5750a8712cf8b4650de0c46201729f399f3c954a5ffef827465`。体积 990585 字节 / gzip 194.10 KiB。要部署用 `connector/deploy-worker.sh`，不要用 `wrangler deploy`。`worker/scripts/deploy-inherit-no-log-change.sh` 现在只是转去这个脚本。可复现的手动安装包是 `opensic-feishu-connector-0.5.0.tar.gz`。它不是飞书或 Grok 的一键插件。
+`npx wrangler deploy --dry-run --keep-vars --config wrangler.pilot-deploy.toml` 退出码 0，只打印 D1，没有上传。模块 SHA-256 `7e3a58859de2c5750a8712cf8b4650de0c46201729f399f3c954a5ffef827465`。体积 990585 字节 / gzip 194.10 KiB。要部署用 `connector/deploy-worker.sh`，不要用 `wrangler deploy`。`worker/scripts/deploy-inherit-no-log-change.sh` 现在只是转去这个脚本。可复现的手动安装包是 `opensic-feishu-connector-0.5.1.tar.gz`。它不是飞书或 Grok 的一键插件。`init` 不创建 D1、不绑定 `RELAY_DB`、不写入 Secret。schema 在包内 `schema/0001_relay_schema.sql`。`RELAY_MCP_HTTP_BEARER` 必须和 Grok MCP 连接的 Bearer 是同一串。webhook Bearer 是另一串，按 binding 的 `secret_env` 名字用 `wrangler secret put` 录入。

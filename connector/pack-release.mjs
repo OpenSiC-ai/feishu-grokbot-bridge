@@ -6,7 +6,7 @@ import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const version = "0.5.0";
+const version = "0.5.1";
 const bundle = process.argv[2];
 const outTar = process.argv[3];
 if (!bundle || !outTar) {
@@ -32,6 +32,16 @@ cpSync(path.join(here, "deploy-worker.sh"), path.join(stage, "tools", "deploy-wo
 cpSync(path.join(here, "run-offline.mjs"), path.join(stage, "tools", "run-offline.mjs"));
 cpSync(path.join(here, "example.connector.json"), path.join(stage, "examples", "two-bindings.connector.json"));
 cpSync(path.join(here, "schema.connector.schema.json"), path.join(stage, "schema", "schema.connector.schema.json"));
+cpSync(path.join(here, "..", "worker", "migrations", "0001_relay_schema.sql"), path.join(stage, "schema", "0001_relay_schema.sql"));
+const esbuild = path.join(here, "..", "worker", "node_modules", "esbuild", "bin", "esbuild");
+execFileSync(esbuild, [
+  path.join(here, "..", "worker", "src", "offline-isolate.ts"),
+  "--bundle",
+  "--format=esm",
+  "--platform=node",
+  "--external:node:sqlite",
+  `--outfile=${path.join(stage, "tools", "isolate-turns.mjs")}`,
+]);
 cpSync(path.join(here, "opensic-feishu-connector.plugin.json"), path.join(stage, "manifest", "manual-install-kit.json"));
 cpSync(bundle, path.join(stage, "worker", "index.js"));
 chmodSync(path.join(stage, "tools", "deploy-worker.sh"), 0o755);
@@ -45,11 +55,11 @@ writeFileSync(
 writeFileSync(
   path.join(stage, "TEST_RESULTS.txt"),
   [
-    "version 0.5.0",
+    "version 0.5.1",
     "npm test exit 0",
-    "node vitest: 10 files, 45 passed, 0 failed",
-    "workerd unstable_dev: 5 files, 23 passed, 0 failed",
-    "total 68 passed, 0 failed",
+    "node vitest includes offline-isolate.test.ts",
+    "package isolate-turns.mjs uses D1RelayStore and schema/0001_relay_schema.sql on node:sqlite",
+    "grok native context, group mention filter, second real bot, strict upload: not verified",
     "worker HTTP entry isolation: feishu-multibinding.unstable-dev.test.ts passed",
     "same grok_bot_id on two feishu apps; prior_turns stayed on binding + chat + root + sender",
     "capability token request used that app's app_id and app_secret and that message_id",

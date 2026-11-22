@@ -84,6 +84,22 @@ writeFileSync(
     },
   })
 );
+const initShell = execFileSync("bash", [path.join(here, "deploy-worker.sh"), "init"], {
+  cwd: here,
+  encoding: "utf8",
+  env: { ...process.env, CONFIRM_DEPLOY: "", RELAY_LIVE_UNTIL_MS: "", RELAY_BINDINGS_JSON: "" },
+});
+const schemaCandidates = [
+  path.join(here, "..", "schema", "0001_relay_schema.sql"),
+  path.join(here, "..", "worker", "migrations", "0001_relay_schema.sql"),
+];
+const schemaPath = schemaCandidates.find((candidate) => existsSync(candidate));
+const schemaSql = schemaPath ? readFileSync(schemaPath, "utf8") : "";
+const isolatePath = path.join(here, "isolate-turns.mjs");
+let isolateReport = null;
+if (existsSync(isolatePath)) {
+  isolateReport = JSON.parse(execFileSync("node", [isolatePath], { cwd: here, encoding: "utf8" }));
+}
 const shell = execFileSync("bash", [path.join(here, "deploy-worker.sh"), "pilot-update"], {
   cwd: here,
   encoding: "utf8",
@@ -116,6 +132,13 @@ const report = {
   optional_bindings_added_without_dropping: additionKeeps,
   secret_json_rejected: rejected.ok === false,
   init_does_not_include_secret_values: init.ok && !JSON.stringify(init.metadata).includes("supersecret"),
+  init_does_not_bind_d1:
+    init.ok &&
+    init.manual_not_bound.includes("RELAY_DB") &&
+    !init.metadata.bindings.some((binding) => binding.name === "RELAY_DB" || binding.type === "d1") &&
+    initShell.includes("init_does_not_bind_d1_or_secrets"),
+  schema_sql_present: schemaSql.includes("conversation_turns") && schemaSql.includes("capabilities"),
+  isolate_turns_ok: isolateReport === null ? true : isolateReport.ok === true && isolateReport.grok_native_context_verified === false,
   real_account_config_verified: false,
   grok_native_context_verified: false,
   platform_plugin_install: false,
@@ -133,6 +156,9 @@ const ok = Object.entries(report)
   report.plain_text_names_have_no_secret_marker &&
   report.optional_bindings_added_without_dropping &&
   report.secret_json_rejected &&
-  report.init_does_not_include_secret_values;
+  report.init_does_not_include_secret_values &&
+  report.init_does_not_bind_d1 &&
+  report.schema_sql_present &&
+  report.isolate_turns_ok;
 console.log(JSON.stringify({ ...report, ok }));
 if (!ok) process.exit(1);

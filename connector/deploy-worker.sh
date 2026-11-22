@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # pilot-update inherits every binding name from GET /settings.
 # Optional plain text: RELAY_LIVE_UNTIL_MS and RELAY_BINDINGS_JSON only.
-# init creates a new worker's non-secret defaults. It does not upload secret values.
+# init creates a new worker's non-secret defaults. It does not create D1,
+# bind RELAY_DB, apply schema, or upload secret values. Run it only on a
+# worker that has no bindings yet. Later updates use pilot-update.
 # Neither mode PATCHes script-settings, so observability and logpush are not sent.
 # Do not use wrangler deploy.
 set -euo pipefail
@@ -35,6 +37,9 @@ node "$(dirname "$0")/apply-plan.mjs" "${WORKDIR}/settings.json" "${WORKDIR}/met
 
 if [[ "${CONFIRM_DEPLOY:-}" != "yes" ]]; then
   echo "plan_only inherit_without_upload"
+  if [[ "$MODE" == "init" ]]; then
+    echo "init_does_not_bind_d1_or_secrets"
+  fi
   exit 0
 fi
 if [[ -z "$MODULE" || ! -f "$MODULE" ]]; then
