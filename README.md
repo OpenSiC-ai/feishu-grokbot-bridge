@@ -2,7 +2,7 @@
 
 OpenSiC 飞书与既有 Grok Bot 的桥。本分支落地的是 Cloudflare Workers 试点，不是 Node SDK 那一版。
 
-试点 Worker 名称 `feishu-grokbot-relay-pilot`。一个飞书应用对应一个已经存在的 Grok Bot。当前试点绑定是 `pilot-jiang-sicheng`，Bot 为蒋思橙 `3d97dad9-8a42-4cce-8c47-45d2bb72906d`。不要把 xAI 的模型 API 当成这条 Bot 的消息接口。
+试点 Worker 名称 `feishu-grokbot-relay-pilot`。一条飞书入口对应一个企业自建应用。同一个已经存在的 Grok Bot 可以挂多条飞书入口，Worker 按 binding、会话、线程根消息和发送人隔开。当前试点绑定是 `pilot-jiang-sicheng`，Bot 为蒋思橙 `3d97dad9-8a42-4cce-8c47-45d2bb72906d`。不要把 xAI 的模型 API 当成这条 Bot 的消息接口。连接器包是手动安装，不是飞书或 Grok 的一键插件。
 
 ## 本分支有什么
 

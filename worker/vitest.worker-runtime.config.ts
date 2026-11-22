@@ -9,6 +9,7 @@ export default defineConfig({
       "test/worker-runtime-env.test.ts",
       "test/feishu-ingress.unstable-dev.test.ts",
       "test/feishu-egress.unstable-dev.test.ts",
+      "test/feishu-multibinding.unstable-dev.test.ts",
     ],
     sequence: { concurrent: false, shuffle: false },
     environment: "node",

@@ -14,7 +14,9 @@
 
 `wrangler.pilot-deploy.toml` 已去掉 `[observability] enabled = true`。不能据此说 `wrangler deploy` 会保持现网 `observability=null`。Wrangler 4.166 在 versions 部署里总会 PATCH `/accounts/{account}/workers/scripts/{name}/script-settings`，observability 使用 `config.observability ?? {enabled:false}`。省略配置仍会写成 `{enabled:false}`。`--keep-vars` 只保留 plain_text/json 绑定，不管 observability 和 logpush。
 
-不改日志的路径是 `worker/scripts/deploy-inherit-no-log-change.sh`。它只做三件事：GET `/settings`，用返回的绑定名字生成 `{"type":"inherit","name":...}`（期望正好是下面 18 个，否则退出，且不打印绑定值），POST `/versions?bindings_inherit=strict`，再 POST `/deployments` 把该版本设为 100%。metadata 里没有 observability，也没有 logpush，并且不调用 script-settings。本代理没有执行这个脚本。
+下面这一段是当时的脚本行为，已经替换。当前脚本是 `connector/deploy-worker.sh`。`pilot-update` 继承 GET settings 里的每一个名字，不再要求正好 18 个，也不再因为名单之外的名字而退出。可选明文只有 `RELAY_LIVE_UNTIL_MS` 和 `RELAY_BINDINGS_JSON`。它仍然不打印绑定值，不 PATCH script-settings，也不调用 `wrangler deploy`。本代理没有执行上传。
+
+当时的路径是 `worker/scripts/deploy-inherit-no-log-change.sh`。它只做三件事：GET `/settings`，用返回的绑定名字生成 `{"type":"inherit","name":...}`（当时期望正好是下面 18 个，否则退出，且不打印绑定值），POST `/versions?bindings_inherit=strict`，再 POST `/deployments` 把该版本设为 100%。metadata 里没有 observability，也没有 logpush，并且不调用 script-settings。
 
 期望继承的 18 个名字：`RELAY_DB`、`RELAY_MCP_HTTP_BEARER`、`RELAY_DRY_RUN`、`RELAY_GROK_DISPATCH_LIVE`、`RELAY_FEISHU_EGRESS_LIVE`、`ENABLE_PILOT_SYNTHETIC_INGRESS`、`RELAY_CAPABILITY_TTL_MS`、`RELAY_DEDUP_TTL_MS`、`PILOT_BINDING_ID`、`PILOT_GROK_BOT_ID`、`PILOT_FEISHU_APP_ID`、`PILOT_FEISHU_DOMAIN`、`PILOT_GROK_WEBHOOK_URL`、`PILOT_GROK_WEBHOOK_BEARER`、`PILOT_FEISHU_APP_SECRET`、`PILOT_FEISHU_ENCRYPT_KEY`、`PILOT_FEISHU_VERIFICATION_TOKEN`、`PILOT_FEISHU_BOT_OPEN_ID`。
 

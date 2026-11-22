@@ -3,6 +3,8 @@
  * Offline connector file check. No network. No secret values allowed.
  */
 import { readFileSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const BINDING_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const APP_ID_RE = /^cli_[A-Za-z0-9]{4,64}$/;
@@ -33,7 +35,6 @@ export function validateConnector(raw) {
   }
   const ids = new Set();
   const apps = new Set();
-  const bots = new Set();
   for (const row of parsed.bindings) {
     if (!row || typeof row !== "object") {
       errors.push("binding_invalid");
@@ -49,12 +50,11 @@ export function validateConnector(raw) {
     if (typeof row.event_path !== "string" || row.event_path !== `/feishu/${row.binding_id}/events`) {
       errors.push("event_path");
     }
-    if (ids.has(row.binding_id) || apps.has(row.feishu_app_id) || bots.has(row.grok_bot_id)) {
+    if (ids.has(row.binding_id) || apps.has(row.feishu_app_id)) {
       errors.push("binding_not_isolated");
     }
     ids.add(row.binding_id);
     apps.add(row.feishu_app_id);
-    bots.add(row.grok_bot_id);
     walk(row, errors);
     const secretEnv = row.secret_env;
     if (!secretEnv || typeof secretEnv !== "object") {
@@ -88,7 +88,7 @@ function walk(value, errors, key = "") {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const file = process.argv[2];
   if (!file) {
     console.error("usage: node connector/validate-connector.mjs <file.json>");

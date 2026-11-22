@@ -71,9 +71,7 @@ function readBinding(
     return { ok: false, error: "bindings_json_invalid" };
   }
   if (typeof appId !== "string" || !APP_ID_RE.test(appId)) return { ok: false, error: "bindings_json_invalid" };
-  if (domain !== "https://open.feishu.cn" && domain !== "https://open.larksuite.com") {
-    return { ok: false, error: "bindings_json_invalid" };
-  }
+  if (!allowedDomain(domain)) return { ok: false, error: "bindings_json_invalid" };
   const secretEnv = row.secret_env;
   if (!secretEnv || typeof secretEnv !== "object" || Array.isArray(secretEnv)) {
     return { ok: false, error: "bindings_json_invalid" };
@@ -105,6 +103,18 @@ function readBinding(
       verificationToken: lookup(env, names.verification_token),
     },
   };
+}
+
+function allowedDomain(domain: unknown): domain is string {
+  if (domain === "https://open.feishu.cn" || domain === "https://open.larksuite.com") return true;
+  if (typeof domain !== "string") return false;
+  try {
+    const url = new URL(domain);
+    const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+    return url.protocol === "http:" && loopback && Boolean(url.port);
+  } catch {
+    return false;
+  }
 }
 
 function lookup(env: Record<string, string | undefined>, name: string | undefined): string | undefined {

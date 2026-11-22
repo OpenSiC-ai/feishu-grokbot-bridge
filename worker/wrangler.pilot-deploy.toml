@@ -2,7 +2,7 @@
 # observability to {enabled:false} when this block is omitted, and would turn
 # logs on if enabled=true were set. Current production observability is null
 # and logpush is false. --keep-vars does not preserve that.
-# Use worker/scripts/deploy-inherit-no-log-change.sh instead. Do not run
+# Use connector/deploy-worker.sh instead. Do not run
 # `wrangler deploy` against this file if logs must stay unchanged.
 # No secrets. No plaintext vars. No routes. No observability block.
 

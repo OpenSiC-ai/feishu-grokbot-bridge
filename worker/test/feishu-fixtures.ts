@@ -22,6 +22,8 @@ export function messagePlaintext(args: {
   token?: string;
   appId?: string;
   text?: string;
+  chatId?: string;
+  rootId?: string;
 }) {
   return {
     schema: "2.0",
@@ -41,7 +43,8 @@ export function messagePlaintext(args: {
       },
       message: {
         message_id: args.messageId,
-        chat_id: args.chatType === "p2p" ? "oc_p2p_vitest" : "oc_group_vitest",
+        root_id: args.rootId,
+        chat_id: args.chatId ?? (args.chatType === "p2p" ? "oc_p2p_vitest" : "oc_group_vitest"),
         chat_type: args.chatType,
         message_type: "text",
         content: JSON.stringify({ text: args.text ?? "hello from fixture" }),
