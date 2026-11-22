@@ -1,0 +1,36 @@
+{
+  "schema": "opensic.feishu_connector/v1",
+  "note": "示例不含 Secret 值。第二个 Bot 是占位，不代表已有例程。真实账号配置未验。",
+  "bindings": [
+    {
+      "binding_id": "pilot-jiang-sicheng",
+      "grok_bot_id": "3d97dad9-8a42-4cce-8c47-45d2bb72906d",
+      "feishu_app_id": "cli_exampleappone",
+      "feishu_domain": "https://open.feishu.cn",
+      "bot_open_id": "ou_examplebotone",
+      "event_path": "/feishu/pilot-jiang-sicheng/events",
+      "secret_env": {
+        "app_secret": "PILOT_FEISHU_APP_SECRET",
+        "encrypt_key": "PILOT_FEISHU_ENCRYPT_KEY",
+        "verification_token": "PILOT_FEISHU_VERIFICATION_TOKEN",
+        "grok_webhook_url": "PILOT_GROK_WEBHOOK_URL",
+        "grok_webhook_bearer": "PILOT_GROK_WEBHOOK_BEARER"
+      }
+    },
+    {
+      "binding_id": "example-second-bot",
+      "grok_bot_id": "00000000-0000-4000-8000-0000000000aa",
+      "feishu_app_id": "cli_exampleapptwo",
+      "feishu_domain": "https://open.feishu.cn",
+      "bot_open_id": "ou_examplebottwo",
+      "event_path": "/feishu/example-second-bot/events",
+      "secret_env": {
+        "app_secret": "SECOND_FEISHU_APP_SECRET",
+        "encrypt_key": "SECOND_FEISHU_ENCRYPT_KEY",
+        "verification_token": "SECOND_FEISHU_VERIFICATION_TOKEN",
+        "grok_webhook_url": "SECOND_GROK_WEBHOOK_URL",
+        "grok_webhook_bearer": "SECOND_GROK_WEBHOOK_BEARER"
+      }
+    }
+  ]
+}

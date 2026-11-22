@@ -119,6 +119,7 @@ describe("feishu egress workerd simulation", () => {
         RELAY_DRY_RUN: "false",
         RELAY_GROK_DISPATCH_LIVE: "true",
         RELAY_FEISHU_EGRESS_LIVE: "true",
+        RELAY_LIVE_UNTIL_MS: "4102444800000",
         ENABLE_PILOT_SYNTHETIC_INGRESS: "false",
         PILOT_FEISHU_APP_SECRET: SECRET,
         PILOT_FEISHU_DOMAIN: feishu.origin,

@@ -28,10 +28,13 @@ function appIdReady(appId: string | undefined): boolean {
 export function describeFeishuIngress(config: RelayConfig, binding?: BindingConfig): FeishuIngressReadiness {
   const target = binding ?? config.bindings[0];
   const blockers: string[] = [];
-  if (!usableSecret(config.feishuEncryptKey)) blockers.push("PILOT_FEISHU_ENCRYPT_KEY");
-  if (!usableSecret(config.feishuVerificationToken)) blockers.push("PILOT_FEISHU_VERIFICATION_TOKEN");
+  const encryptKey = target?.encryptKey ?? config.feishuEncryptKey;
+  const verificationToken = target?.verificationToken ?? config.feishuVerificationToken;
+  const botOpenId = target?.botOpenId ?? config.feishuBotOpenId;
+  if (!usableSecret(encryptKey)) blockers.push("PILOT_FEISHU_ENCRYPT_KEY");
+  if (!usableSecret(verificationToken)) blockers.push("PILOT_FEISHU_VERIFICATION_TOKEN");
   if (!appIdReady(target?.feishuAppId)) blockers.push("PILOT_FEISHU_APP_ID");
-  if (!config.feishuBotOpenId || !BOT_OPEN_ID_RE.test(config.feishuBotOpenId)) {
+  if (!botOpenId || !BOT_OPEN_ID_RE.test(botOpenId)) {
     blockers.push("PILOT_FEISHU_BOT_OPEN_ID");
   }
 

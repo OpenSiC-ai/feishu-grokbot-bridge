@@ -11,6 +11,7 @@ const config: RelayConfig = {
   enablePilotSyntheticIngress: false,
   capabilityTtlMs: 900_000,
   dedupTtlMs: 86_400_000,
+  liveUntilMs: 4_102_444_800_000,
   bindings: [
     {
       bindingId: "pilot-jiang-sicheng",

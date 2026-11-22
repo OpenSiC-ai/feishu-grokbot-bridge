@@ -1,7 +1,8 @@
 import type { BindingConfig, RelayConfig } from "../config";
 import { sendFeishuTextReply } from "../feishu/reply";
 import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
-import { feishuEgressLive, grokDispatchLive } from "../lib/egress";
+import { feishuEgressLive, grokDispatchLive, wantsGrokDispatch } from "../lib/egress";
+import { liveWindowOpen } from "../lib/live-window";
 import {
   dispatchDedupKey,
   inboundDedupKey,
@@ -44,6 +45,9 @@ export class RelayOrchestrator {
     if (!parsed.text) return { action: "skipped", detail: "empty_text" };
 
     const now = this.nowMs();
+    if (wantsGrokDispatch(this.deps.config) && !liveWindowOpen(this.deps.config.liveUntilMs, now)) {
+      return { action: "skipped", detail: "live_window_closed" };
+    }
     const inKey = inboundDedupKey(feishuAppId, parsed.messageId);
     if (!(await this.deps.store.markInboundOnce(inKey, this.deps.config.dedupTtlMs, now))) {
       return { action: "duplicate" };
@@ -116,7 +120,9 @@ export class RelayOrchestrator {
     };
 
     const dispatch = await dispatchGrokRoutineWebhook(binding, body, {
-      dispatchLive: grokDispatchLive(this.deps.config),
+      dispatchLive: grokDispatchLive(this.deps.config, this.nowMs()),
+      liveUntilMs: this.deps.config.liveUntilMs,
+      nowMs: () => this.nowMs(),
       fetchImpl: this.deps.fetchImpl,
     });
 
@@ -136,7 +142,7 @@ export class RelayOrchestrator {
 
     return {
       action: "dispatched",
-      detail: grokDispatchLive(this.deps.config)
+      detail: grokDispatchLive(this.deps.config, now)
         ? `http_${dispatch.httpStatus}`
         : "grok_dispatch_suppressed",
       relayCapability: capabilityToken,
@@ -167,6 +173,14 @@ export class RelayOrchestrator {
     if (!trimmed) return { ok: false, error: "empty_text" };
     if (trimmed.length > 20_000) return { ok: false, error: "text_too_long" };
 
+    if (
+      !this.deps.config.masterDryRun &&
+      this.deps.config.feishuEgressLive &&
+      !liveWindowOpen(this.deps.config.liveUntilMs, this.nowMs())
+    ) {
+      return { ok: false, error: "live_window_closed" };
+    }
+
     if (ctx.replyCompleted) {
       return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
     }
@@ -194,7 +208,9 @@ export class RelayOrchestrator {
     if (claim === "in_flight") return { ok: false, error: "reply_in_flight" };
 
     const send = await sendFeishuTextReply(binding, ctx, trimmed, {
-      egressLive: feishuEgressLive(this.deps.config),
+      egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
+      liveUntilMs: this.deps.config.liveUntilMs,
+      nowMs: () => this.nowMs(),
       fetchImpl: this.deps.fetchImpl,
     });
 
@@ -232,6 +248,7 @@ const PUBLIC_REPLY_ERRORS = new Set([
   "feishu_api_error",
   "feishu_rate_limited",
   "feishu_reply_unknown",
+  "live_window_closed",
   "empty_text",
   "text_too_long",
 ]);

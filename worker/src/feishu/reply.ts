@@ -1,4 +1,5 @@
 import type { BindingConfig } from "../config";
+import { liveWindowOpen, type LiveUntilMs } from "../lib/live-window";
 import type { RelayContext } from "../types";
 
 export type FeishuSendResult = {
@@ -16,6 +17,8 @@ export type FeishuReplyDeps = {
   fetchImpl?: typeof fetch;
   tokenTimeoutMs?: number;
   replyTimeoutMs?: number;
+  liveUntilMs?: LiveUntilMs;
+  nowMs?: () => number;
 };
 
 const FEISHU_ORIGINS = new Set(["https://open.feishu.cn", "https://open.larksuite.com"]);
@@ -38,6 +41,9 @@ export async function sendFeishuTextReply(
   if (!deps.egressLive) {
     return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled" };
   }
+  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
+    return { ok: false, dryRun: false, error: "live_window_closed" };
+  }
 
   const origin = feishuOrigin(binding.feishuDomain);
   const secret = binding.feishuAppSecret?.trim() ?? "";
@@ -55,9 +61,15 @@ export async function sendFeishuTextReply(
   const tokenTimeout = deps.tokenTimeoutMs ?? 4_000;
   const replyTimeout = deps.replyTimeoutMs ?? 8_000;
 
+  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
+    return { ok: false, dryRun: false, error: "live_window_closed" };
+  }
   const token = await fetchTenantToken(fetchImpl, origin, binding.feishuAppId, secret, tokenTimeout);
   if (!token.ok) return { ok: false, dryRun: false, error: "feishu_token_failed" };
 
+  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
+    return { ok: false, dryRun: false, error: "live_window_closed" };
+  }
   const uuid = (await sha256Hex(ctx.capabilityToken)).slice(0, 50);
   const replyUrl = `${origin}/open-apis/im/v1/messages/${encodeURIComponent(ctx.messageId)}/reply`;
   let response: Response;

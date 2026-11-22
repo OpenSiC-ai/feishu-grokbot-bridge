@@ -64,11 +64,11 @@ describe("sendFeishuTextReply", () => {
       binding({ feishuDomain: "http://169.254.169.254" }),
     ];
     for (const item of cases) {
-      const result = await sendFeishuTextReply(item, ctx(), "hello", { egressLive: true, fetchImpl });
+      const result = await sendFeishuTextReply(item, ctx(), "hello", { egressLive: true, liveUntilMs: 4_102_444_800_000, fetchImpl });
       expect(result.error).toBe("feishu_egress_not_configured");
     }
     const badTarget = await sendFeishuTextReply(binding(), ctx({ messageId: "pilot_syn_not_feishu" }), "hello", {
-      egressLive: true,
+      egressLive: true, liveUntilMs: 4_102_444_800_000,
       fetchImpl,
     });
     expect(badTarget.error).toBe("feishu_reply_target_invalid");
@@ -92,7 +92,7 @@ describe("sendFeishuTextReply", () => {
       });
     });
     const result = await sendFeishuTextReply(binding(), ctx(), "hello-secret-text", {
-      egressLive: true,
+      egressLive: true, liveUntilMs: 4_102_444_800_000,
       fetchImpl,
     });
     expect(result).toEqual({ ok: false, dryRun: false, error: "feishu_api_error" });
@@ -120,7 +120,7 @@ describe("sendFeishuTextReply", () => {
       replies += 1;
       return jsonResponse({ code: 99991400, msg: "rate limit" }, 429);
     });
-    const result = await sendFeishuTextReply(binding(), ctx(), "hi", { egressLive: true, fetchImpl });
+    const result = await sendFeishuTextReply(binding(), ctx(), "hi", { egressLive: true, liveUntilMs: 4_102_444_800_000, fetchImpl });
     expect(result.error).toBe("feishu_rate_limited");
     expect(replies).toBe(1);
     expect(JSON.stringify(result)).not.toContain("rate limit");
@@ -144,7 +144,7 @@ describe("sendFeishuTextReply", () => {
       return jsonResponse({});
     });
     const result = await sendFeishuTextReply(binding(), ctx(), "hi", {
-      egressLive: true,
+      egressLive: true, liveUntilMs: 4_102_444_800_000,
       fetchImpl,
       replyTimeoutMs: 20,
     });
@@ -162,6 +162,7 @@ function liveConfig(): RelayConfig {
     enablePilotSyntheticIngress: false,
     capabilityTtlMs: 1_000,
     dedupTtlMs: 86_400_000,
+    liveUntilMs: 4_102_444_800_000,
     bindings: [binding()],
   };
 }

@@ -20,4 +20,8 @@ export interface Env {
   PILOT_FEISHU_VERIFICATION_TOKEN?: string;
   /** Bot open_id used for group @ filtering. Var or secret; not an encrypt key. */
   PILOT_FEISHU_BOT_OPEN_ID?: string;
+  /** Optional. Real dispatch and Feishu egress stay closed unless this is a future 13-digit epoch ms. */
+  RELAY_LIVE_UNTIL_MS?: string;
+  /** Optional. When set, replaces the single PILOT_* binding. Invalid JSON yields no bindings. */
+  RELAY_BINDINGS_JSON?: string;
 }

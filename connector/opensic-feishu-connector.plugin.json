@@ -1,0 +1,28 @@
+{
+  "schema": "opensic.feishu_connector.plugin/v1",
+  "name": "opensic-feishu-connector",
+  "install": "validator_and_example_only",
+  "real_account_config_verified": false,
+  "uses_existing_grok_bot_webhook": true,
+  "does_not_call_xai_model_api": true,
+  "mcp": {
+    "path": "/mcp",
+    "auth": "Authorization: Bearer <RELAY_MCP_HTTP_BEARER>",
+    "tool": "feishu_send_reply",
+    "inputs": ["relay_capability", "text"],
+    "does_not_accept": ["chat_id", "open_id", "bot_id"]
+  },
+  "feishu_ingress": {
+    "method": "POST",
+    "path_template": "/feishu/<binding_id>/events",
+    "one_app_one_existing_grok_bot": true
+  },
+  "live_window_env": "RELAY_LIVE_UNTIL_MS",
+  "default_safety": {
+    "RELAY_DRY_RUN": true,
+    "RELAY_GROK_DISPATCH_LIVE": false,
+    "RELAY_FEISHU_EGRESS_LIVE": false,
+    "ENABLE_PILOT_SYNTHETIC_INGRESS": false
+  },
+  "secret_values_in_this_file": false
+}

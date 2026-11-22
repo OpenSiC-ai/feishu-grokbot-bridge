@@ -65,7 +65,10 @@ expected = [
     "RELAY_GROK_DISPATCH_LIVE",
     "RELAY_MCP_HTTP_BEARER",
 ]
-if sorted(names) != expected:
+allowed_extra = {"RELAY_LIVE_UNTIL_MS"}
+live = set(names)
+required = set(expected)
+if not required.issubset(live) or not live.issubset(required | allowed_extra):
     sys.stderr.write("binding names differ from the 18 names this repo expects\n")
     for name in sorted(names):
         sys.stderr.write(f"live {name}\n")

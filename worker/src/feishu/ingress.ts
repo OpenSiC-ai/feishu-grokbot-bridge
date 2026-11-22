@@ -104,9 +104,9 @@ export async function handleFeishuEventsRequest(args: FeishuIngressArgs): Promis
     return jsonResponse({ error: "unsupported_media_type" }, 415);
   }
 
-  const encryptKey = args.config.feishuEncryptKey!;
-  const verificationToken = args.config.feishuVerificationToken!;
-  const botOpenId = args.config.feishuBotOpenId!;
+  const encryptKey = binding.encryptKey ?? args.config.feishuEncryptKey!;
+  const verificationToken = binding.verificationToken ?? args.config.feishuVerificationToken!;
+  const botOpenId = binding.botOpenId ?? args.config.feishuBotOpenId!;
   const nowMs = args.nowMs ?? Date.now();
 
   let rawBody: string;

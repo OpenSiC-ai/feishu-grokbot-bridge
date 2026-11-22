@@ -1,4 +1,5 @@
 import type { BindingConfig } from "../config";
+import { liveWindowOpen, type LiveUntilMs } from "../lib/live-window";
 import type { GrokWebhookDispatchBody } from "../types";
 
 export type WebhookDispatchResult = {
@@ -11,6 +12,8 @@ export type WebhookDispatchResult = {
 export type WebhookDispatchDeps = {
   fetchImpl?: typeof fetch;
   dispatchLive: boolean;
+  liveUntilMs?: LiveUntilMs;
+  nowMs?: () => number;
 };
 
 export async function dispatchGrokRoutineWebhook(
@@ -20,6 +23,9 @@ export async function dispatchGrokRoutineWebhook(
 ): Promise<WebhookDispatchResult> {
   if (!deps.dispatchLive) {
     return { ok: true, httpStatus: 200, bodySnippet: "grok_dispatch_suppressed" };
+  }
+  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
+    return { ok: false, httpStatus: 0, error: "live_window_closed" };
   }
 
   const url = binding.grokWebhookUrl;

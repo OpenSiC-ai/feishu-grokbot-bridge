@@ -11,9 +11,12 @@ OpenSiC 飞书与既有 Grok Bot 的桥。本分支落地的是 Cloudflare Worke
 - 缺 Encrypt Key、Verification Token、真实 `cli_` App ID 或机器人 `ou_` open_id 时，该路由 **503 失败关闭**。健康检查用 `feishu_crypto_ingress.status` 说明这件事，`live_feishu_verified` 固定为 false。
 - 默认仍然是：`RELAY_DRY_RUN=true`，`RELAY_FEISHU_EGRESS_LIVE=false`，`RELAY_GROK_DISPATCH_LIVE=false`，`ENABLE_PILOT_SYNTHETIC_INGRESS=false`。
 
-线上 `https://feishu-grokbot-relay-pilot.gentleselene.workers.dev` 在 2026-11-21 核查时仍是旧包：`/feishu/.../events` 返回 501。本分支没有部署。
+真实派发和飞书出站还要有未过期的 `RELAY_LIVE_UNTIL_MS`。缺这个截止时间就不会发请求。多 Bot 的无 Secret 示例在 `connector/`，不代表第二套账号已经配上。
 
 ## 文档
+
+- [docs/INSTALL_ACCEPTANCE_ZH.md](docs/INSTALL_ACCEPTANCE_ZH.md)：无 Secret 的连接器示例和离线安装演练。真实账号配置未验。
+- [docs/REAL_SEND_EVIDENCE_ZH.md](docs/REAL_SEND_EVIDENCE_ZH.md)：2026-11-22 那一次真实出站，以及还不能声称的部分。
 
 - [docs/PRE_APP_CHECKLIST_ZH.md](docs/PRE_APP_CHECKLIST_ZH.md)：已实现、未验证、部署前缺的 Secret、Aaron 建飞书应用的步骤。
 - [docs/FEISHU_CONNECTOR_TEMPLATE_ZH.md](docs/FEISHU_CONNECTOR_TEMPLATE_ZH.md)：连接器占位。本轮不创建真实应用。

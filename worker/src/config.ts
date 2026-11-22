@@ -1,4 +1,6 @@
+import { parseBindingsDocument } from "./config-bindings";
 import type { Env } from "./env";
+import { parseLiveUntil } from "./lib/live-window";
 
 const boolFromEnv = (v: string | undefined, defaultValue: boolean): boolean => {
   if (v === undefined || v === "") return defaultValue;
@@ -13,6 +15,10 @@ export type BindingConfig = {
   feishuAppId: string;
   feishuAppSecret?: string;
   feishuDomain: string;
+  /** Per-binding ingress secrets. Absent on the single-pilot binding; worker-level values are used. */
+  encryptKey?: string;
+  verificationToken?: string;
+  botOpenId?: string;
 };
 
 export type RelayConfig = {
@@ -28,6 +34,11 @@ export type RelayConfig = {
   feishuEncryptKey?: string;
   feishuVerificationToken?: string;
   feishuBotOpenId?: string;
+  /**
+   * Real Grok dispatch and Feishu egress also require this deadline.
+   * null means missing or illegal, which stays closed.
+   */
+  liveUntilMs: number | null;
 };
 
 function cleanEnv(value: string | undefined): string | undefined {
@@ -50,16 +61,25 @@ export function loadWorkerConfig(env: Env): RelayConfig {
     feishuEncryptKey: cleanEnv(env.PILOT_FEISHU_ENCRYPT_KEY),
     feishuVerificationToken: cleanEnv(env.PILOT_FEISHU_VERIFICATION_TOKEN),
     feishuBotOpenId: cleanEnv(env.PILOT_FEISHU_BOT_OPEN_ID),
-    bindings: [
-      {
-        bindingId,
-        grokBotId: env.PILOT_GROK_BOT_ID,
-        grokWebhookUrl: env.PILOT_GROK_WEBHOOK_URL,
-        grokWebhookBearer: env.PILOT_GROK_WEBHOOK_BEARER,
-        feishuAppId: cleanEnv(env.PILOT_FEISHU_APP_ID) ?? "pilot-feishu-app-placeholder",
-        feishuAppSecret: cleanEnv(env.PILOT_FEISHU_APP_SECRET),
-        feishuDomain: env.PILOT_FEISHU_DOMAIN ?? "https://open.feishu.cn",
-      },
-    ],
+    liveUntilMs: parseLiveUntil(env.RELAY_LIVE_UNTIL_MS),
+    bindings: bindingsFromEnv(env, bindingId),
   };
+}
+
+function bindingsFromEnv(env: Env, bindingId: string): BindingConfig[] {
+  if (env.RELAY_BINDINGS_JSON !== undefined && env.RELAY_BINDINGS_JSON.trim() !== "") {
+    const parsed = parseBindingsDocument(env.RELAY_BINDINGS_JSON, env as unknown as Record<string, string | undefined>);
+    return parsed.ok ? parsed.bindings : [];
+  }
+  return [
+    {
+      bindingId,
+      grokBotId: env.PILOT_GROK_BOT_ID,
+      grokWebhookUrl: env.PILOT_GROK_WEBHOOK_URL,
+      grokWebhookBearer: env.PILOT_GROK_WEBHOOK_BEARER,
+      feishuAppId: cleanEnv(env.PILOT_FEISHU_APP_ID) ?? "pilot-feishu-app-placeholder",
+      feishuAppSecret: cleanEnv(env.PILOT_FEISHU_APP_SECRET),
+      feishuDomain: env.PILOT_FEISHU_DOMAIN ?? "https://open.feishu.cn",
+    },
+  ];
 }

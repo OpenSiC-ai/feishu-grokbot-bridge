@@ -17,6 +17,7 @@ describe("timing estimate (non-production)", () => {
       enablePilotSyntheticIngress: false,
       capabilityTtlMs: 900_000,
       dedupTtlMs: 86_400_000,
+      liveUntilMs: null,
       bindings: [
         {
           bindingId: "pilot-jiang-sicheng",
