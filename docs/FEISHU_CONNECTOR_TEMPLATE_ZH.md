@@ -1,6 +1,6 @@
 # 飞书连接器配置模板
 
-本文件是占位，**不要求本轮创建真实飞书应用**，也不填真实的 Encrypt Key、Verification Token 或 App Secret。复制到别处时，尖括号里的说明换成实际值，密钥本身仍只进 Worker Secret。
+本文件是试点备忘，不是发给新用户的配对模板。新用户用 `connector/example.connector.json`。那份文件是未替换占位，校验器会拒绝它，也会拒绝把下面的试点 binding 或 Bot id 抄进新配对。复制到别处时，尖括号里的说明换成实际值，密钥本身仍只进 Worker Secret。本文件不要求创建真实飞书应用，也不填真实的 Encrypt Key、Verification Token 或 App Secret。
 
 一条飞书入口对应一个企业自建应用。同一个已经存在的 Grok Bot id 可以出现在多条入口上。Worker 用 binding、会话、线程根消息和发送人隔开上下文。试点目前只准备一条。这个文件不是飞书或 Grok 的一键安装插件。
 

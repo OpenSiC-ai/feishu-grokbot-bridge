@@ -1,8 +1,26 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { PILOT_BASELINE_NAMES, planDeploy } from "../../connector/plan-deploy.mjs";
+import { renderPairing } from "../../connector/validate-connector.mjs";
 
-const example = readFileSync(new URL("../../connector/example.connector.json", import.meta.url), "utf8");
+const filled = renderPairing([
+  {
+    binding_id: "user-alpha",
+    grok_bot_id: "11111111-1111-4111-8111-111111111111",
+    feishu_app_id: "cli_userappone",
+    feishu_domain: "https://open.feishu.cn",
+    bot_open_id: "ou_userbotone",
+    event_path: "/feishu/user-alpha/events",
+    secret_env: {
+      app_secret: "USER_ALPHA_FEISHU_APP_SECRET",
+      encrypt_key: "USER_ALPHA_FEISHU_ENCRYPT_KEY",
+      verification_token: "USER_ALPHA_FEISHU_VERIFICATION_TOKEN",
+      grok_webhook_url: "USER_ALPHA_GROK_WEBHOOK_URL",
+      grok_webhook_bearer: "USER_ALPHA_GROK_WEBHOOK_BEARER",
+    },
+  },
+]);
+if (!filled.ok) throw new Error(filled.errors.join(","));
+const example = JSON.stringify(filled.document);
 
 describe("deploy planner", () => {
   const existing = PILOT_BASELINE_NAMES.map((name) => ({ name, type: "secret_text" }));

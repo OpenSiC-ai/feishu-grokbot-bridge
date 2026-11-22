@@ -6,7 +6,7 @@ import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const version = "0.5.2";
+const version = "0.5.3";
 const bundle = process.argv[2];
 const outTar = process.argv[3];
 if (!bundle || !outTar) {
@@ -56,7 +56,9 @@ writeFileSync(
 writeFileSync(
   path.join(stage, "TEST_RESULTS.txt"),
   [
-    "version 0.5.2",
+    "version 0.5.3",
+    "pairing template rejects unreplaced placeholders and copied pilot identity",
+    "not a Grok or Feishu installable plugin",
     "first create is PUT, not versions upload; versions cannot create a missing script",
     "bind D1 and secret put are rejected before create_script",
     "create API was not called",

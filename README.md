@@ -2,7 +2,11 @@
 
 OpenSiC 飞书与既有 Grok Bot 的桥。本分支落地的是 Cloudflare Workers 试点，不是 Node SDK 那一版。
 
-试点 Worker 名称 `feishu-grokbot-relay-pilot`。一条飞书入口对应一个企业自建应用。同一个已经存在的 Grok Bot 可以挂多条飞书入口，Worker 按 binding、会话、线程根消息和发送人隔开。当前试点绑定是 `pilot-jiang-sicheng`，Bot 为蒋思橙 `3d97dad9-8a42-4cce-8c47-45d2bb72906d`。不要把 xAI 的模型 API 当成这条 Bot 的消息接口。连接器包是手动安装，不是飞书或 Grok 的一键插件。
+试点 Worker 名称 `feishu-grokbot-relay-pilot`。一条飞书入口对应一个企业自建应用。同一个已经存在的 Grok Bot 可以挂多条飞书入口，Worker 按 binding、会话、线程根消息和发送人隔开。已有试点仍是蒋思橙那一条，身份只留在试点文档和运行配置里。发给新用户的配对模板 `connector/example.connector.json` 是未替换占位，校验器会拒绝这份模板，也会拒绝把试点 binding 或试点 Bot id 抄进去。不要把 xAI 的模型 API 当成既有 Bot 的消息接口。
+
+这还不是一键插件，原目标没有完成。飞书事件地址仍要在开发者后台手工保存。Grok 官方的自定义连接器是在 Connect apps 里选 Remote HTTPS，填写中继的 `/mcp` URL 和 Bearer，见 [Use the computer and apps](https://docs.x.ai/grok-bot/computer-and-apps)。自定义连接器没有可分享的安装链接，见 [Deep links](https://docs.x.ai/grok-bot/deep-links)。本仓库没有可提交到 Grok 或飞书市场的安装清单。
+
+一个服务提供方维护一个中继（一个 Worker 和它的 D1）。终端用户只交飞书应用和既有 Bot 的配对，不各自再建 Worker 或 D1。配对文件不包含账号、数据库或 Secret 值。
 
 ## 本分支有什么
 

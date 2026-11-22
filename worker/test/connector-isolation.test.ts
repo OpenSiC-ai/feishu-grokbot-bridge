@@ -173,12 +173,12 @@ describe("multi-binding isolation", () => {
   it("loads two bindings from names only and rejects a pasted secret", () => {
     const raw = readFileSync(new URL("../../connector/example.connector.json", import.meta.url), "utf8");
     const parsed = parseBindingsDocument(raw, {
-      PILOT_FEISHU_APP_SECRET: "secret-a-example",
-      SECOND_FEISHU_APP_SECRET: "secret-b-example",
+      REPLACE_APP_SECRET_ONE: "secret-a-example",
+      REPLACE_APP_SECRET_TWO: "secret-b-example",
     });
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
-      expect(parsed.bindings.map((item) => item.bindingId)).toEqual(["pilot-jiang-sicheng", "example-second-bot"]);
+      expect(parsed.bindings.map((item) => item.bindingId)).toEqual(["replace-binding-one", "replace-binding-two"]);
       expect(parsed.bindings[0]?.feishuAppSecret).toBe("secret-a-example");
       expect(parsed.bindings[1]?.feishuAppSecret).toBe("secret-b-example");
     }

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "opensic.feishu_connector/v1",
   "title": "OpenSiC Feishu connector file",
-  "description": "Manual install file for this repository. This is not a Feishu Open Platform plugin package and not a Cursor or Grok marketplace manifest. Feishu apps are created in the developer console. An existing Grok Bot is connected by hand: its routine webhook URL is stored as a Worker secret name, and its MCP client is pointed at this Worker's /mcp URL.",
+  "description": "End-user pairing file for one shared relay. Not a Feishu or Grok installable plugin. Placeholders and the existing pilot identity are rejected by the checker. The relay operator, not each end user, runs the single Worker and D1.",
   "type": "object",
   "additionalProperties": true,
   "required": ["bindings"],

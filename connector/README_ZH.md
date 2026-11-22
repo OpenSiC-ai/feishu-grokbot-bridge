@@ -5,7 +5,8 @@
 查过的官方说明：
 
 - 飞书企业自建应用要在开发者后台手工创建。事件订阅是在「开发配置 > 事件与回调」里把请求地址填成你的 Worker URL 再保存。每个应用只有一个请求地址。文档：[将事件发送至开发者服务器](https://open.feishu.cn/document/event-subscription-guide/event-subscriptions/event-subscription-configure-/choose-a-subscription-mode/send-notifications-to-developers-server?lang=zh-CN)。没有「上传这个 zip 就装好飞书应用」的接口。
-- 既有 Grok Bot 的 MCP 地址和 Bearer、例程 webhook 地址和 Bearer，都要手工填。本包不调用 xAI 模型 API，也不能代替例程自己的记忆。
+- 既有 Grok Bot 的 MCP 要在 Connect apps 里手工添加自定义连接器：类型 Remote HTTPS，Server URL 填这一个中继的 `https://<域名>/mcp`，Bearer 与 `RELAY_MCP_HTTP_BEARER` 相同。文档：[Use the computer and apps](https://docs.x.ai/grok-bot/computer-and-apps)。自己添加的自定义连接器没有分享链接：[Deep links](https://docs.x.ai/grok-bot/deep-links)。本包不是那个市场插件，也不能替用户点 Add plugin。
+- 例程 webhook URL 和 webhook Bearer 由中继保存成 Secret 名。本包不调用 xAI 模型 API，也不能代替例程自己的记忆。
 - 脚本还不存在时，不能用 `POST .../versions` 做第一次上传。官方写明第一次必须先有脚本，`wrangler versions upload` 会失败：[Deployment management](https://developers.cloudflare.com/workers/versions-and-deployments/deployment-management/)。本包不用 `wrangler deploy`，因为它会再 PATCH script-settings。稳定的首次创建是 `PUT /accounts/{account_id}/workers/scripts/{script_name}`，官方写明这会隐式创建 version 和 deployment：[Infrastructure as Code](https://developers.cloudflare.com/workers/platform/infrastructure-as-code/)。这次没有调用这个 API。PUT 的 metadata 不带 `observability` 和 `logpush`。平台在首次创建时的默认日志值，没有对真实账号验证。
 
 ## 名字和值分别放哪里
@@ -17,8 +18,8 @@
 | `binding_id`、`feishu_app_id`、`bot_open_id`、`feishu_domain`、`event_path`、`grok_bot_id` | 直接写在 JSON | 不是 Secret |
 | `secret_env.*` | 只写 Secret 的名字 | 不要写值 |
 | `RELAY_MCP_HTTP_BEARER` | 不写在连接器 JSON 里 | Worker Secret，并且和 Grok 的 MCP Bearer 是同一串 |
-| `secret_env.grok_webhook_url` 指向的名字 | 只写名字，示例是 `PILOT_GROK_WEBHOOK_URL` | 既有例程的 webhook URL |
-| `secret_env.grok_webhook_bearer` 指向的名字 | 只写名字，示例是 `PILOT_GROK_WEBHOOK_BEARER` | 该例程要求的 webhook Bearer |
+| `secret_env.grok_webhook_url` 指向的名字 | 只写名字。模板里是 `REPLACE_GROK_WEBHOOK_URL_ONE`，用前必须换成你自己的 Secret 名 | 既有例程的 webhook URL |
+| `secret_env.grok_webhook_bearer` 指向的名字 | 只写名字。模板里是 `REPLACE_GROK_WEBHOOK_BEARER_ONE`，用前必须换成你自己的 Secret 名 | 该例程要求的 webhook Bearer |
 | `secret_env.app_secret`、`encrypt_key`、`verification_token` | 只写名字 | 飞书后台对应的三项 |
 
 两条 Bearer 不是同一个值，方向也相反。
@@ -31,14 +32,16 @@
 顺序不能倒。脚本还不存在时，不能绑定 `RELAY_DB`，也不能 `wrangler secret put`。`node tools/run-offline.mjs` 会拒绝「先绑定或先写 Secret、后创建脚本」。
 
 1. 在飞书开放平台创建企业自建应用，打开机器人。先只加 `im:message.p2p_msg:readonly` 和 `im:message.group_at_msg:readonly`。需要真正回信时再加 `im:message:send_as_bot`。不要加 `im:message.group_msg`。这一步不碰 Cloudflare。
-2. 复制 `examples/two-bindings.connector.json`。按上一节改非 Secret 字段和 Secret 名字。同一个 Grok Bot id 可以出现在两条飞书入口上。两条的 `binding_id` 和 `feishu_app_id` 不能重复。文件里没有群 id 或线程 id。
-3. 在本目录先做离线检查。此时还没有 Worker 脚本：
+2. 终端用户只改 `examples/two-bindings.connector.json` 这种配对：`binding_id`、`grok_bot_id`、`feishu_app_id`、`bot_open_id` 和 `secret_env` 里的名字。同一个 Grok Bot id 可以出现在两条飞书入口上。两条的 `binding_id` 和 `feishu_app_id` 不能重复。文件里没有群 id、线程 id、账号或 D1。不要留着 `replace-`、`cli_replace`、`ou_replace`、`REPLACE_` 或 `00000000-0000-4000-8000-0000000000xx`。也不要填已有试点的 binding 或 Bot id，校验器会拒绝。中继运维另做第 4 步以后的 Worker 和 D1，终端用户不做。
+3. 在本目录先做离线检查。模板本身必须失败；演练会另用一份已替换的配对通过。此时还没有 Worker 脚本：
 
 ```bash
 node tools/validate-connector.mjs examples/two-bindings.connector.json
 node tools/run-offline.mjs
 node tools/isolate-turns.mjs
 ```
+
+第一条命令对未替换模板应失败，并打印 `unreplaced_placeholder`。后两条应成功。
 
 4. 创建脚本，并且保持发送开关全部关闭。没有 `CONFIRM_DEPLOY=yes` 时下面的命令只打印计划，不访问 API。计划是 `PUT /accounts/{account_id}/workers/scripts/{script_name}`，不是 versions 上传。metadata 只有四个明文：`RELAY_DRY_RUN=true`，`RELAY_GROK_DISPATCH_LIVE=false`，`RELAY_FEISHU_EGRESS_LIVE=false`，`ENABLE_PILOT_SYNTHETIC_INGRESS=false`。不包含 `RELAY_DB`，不包含 Secret，不包含 `observability` 或 `logpush`，也不 PATCH script-settings。
 

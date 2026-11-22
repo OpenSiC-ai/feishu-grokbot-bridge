@@ -7,23 +7,61 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { planLifecycle } from "./lifecycle.mjs";
 import { PILOT_BASELINE_NAMES, planDeploy } from "./plan-deploy.mjs";
-import { validateConnector } from "./validate-connector.mjs";
+import { renderPairing, validateConnector } from "./validate-connector.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const packagedExample = path.join(here, "..", "examples", "two-bindings.connector.json");
 const examplePath = existsSync(packagedExample) ? packagedExample : path.join(here, "example.connector.json");
 const example = readFileSync(examplePath, "utf8");
 const exampleErrors = validateConnector(example);
-const sameBot = JSON.parse(example);
-sameBot.bindings[1].grok_bot_id = sameBot.bindings[0].grok_bot_id;
-const sameBotErrors = validateConnector(JSON.stringify(sameBot));
+const filled = renderPairing([
+  {
+    binding_id: "user-alpha",
+    grok_bot_id: "11111111-1111-4111-8111-111111111111",
+    feishu_app_id: "cli_userappone",
+    feishu_domain: "https://open.feishu.cn",
+    bot_open_id: "ou_userbotone",
+    event_path: "/feishu/user-alpha/events",
+    secret_env: {
+      app_secret: "USER_ALPHA_FEISHU_APP_SECRET",
+      encrypt_key: "USER_ALPHA_FEISHU_ENCRYPT_KEY",
+      verification_token: "USER_ALPHA_FEISHU_VERIFICATION_TOKEN",
+      grok_webhook_url: "USER_ALPHA_GROK_WEBHOOK_URL",
+      grok_webhook_bearer: "USER_ALPHA_GROK_WEBHOOK_BEARER",
+    },
+  },
+  {
+    binding_id: "user-beta",
+    grok_bot_id: "11111111-1111-4111-8111-111111111111",
+    feishu_app_id: "cli_userapptwo",
+    feishu_domain: "https://open.feishu.cn",
+    bot_open_id: "ou_userbottwo",
+    event_path: "/feishu/user-beta/events",
+    secret_env: {
+      app_secret: "USER_BETA_FEISHU_APP_SECRET",
+      encrypt_key: "USER_BETA_FEISHU_ENCRYPT_KEY",
+      verification_token: "USER_BETA_FEISHU_VERIFICATION_TOKEN",
+      grok_webhook_url: "USER_BETA_GROK_WEBHOOK_URL",
+      grok_webhook_bearer: "USER_BETA_GROK_WEBHOOK_BEARER",
+    },
+  },
+]);
+const filledJson = JSON.stringify(filled.document);
+const copied = renderPairing([
+  {
+    ...filled.document.bindings[0],
+    binding_id: "pilot-jiang-sicheng",
+    grok_bot_id: "3d97dad9-8a42-4cce-8c47-45d2bb72906d",
+    event_path: "/feishu/pilot-jiang-sicheng/events",
+  },
+]);
 const badErrors = validateConnector(
   JSON.stringify({
     schema: "opensic.feishu_connector/v1",
     bindings: [
       {
         binding_id: "example-bad",
-        grok_bot_id: "00000000-0000-4000-8000-0000000000bb",
+        grok_bot_id: "33333333-3333-4333-8333-333333333333",
         feishu_app_id: "cli_examplebad",
         feishu_domain: "https://open.feishu.cn",
         bot_open_id: "ou_examplebad",
@@ -47,14 +85,14 @@ const keep = planDeploy({ mode: "pilot-update", existingBindings: pilot, additio
 const added = planDeploy({
   mode: "pilot-update",
   existingBindings: pilot,
-  additions: { RELAY_LIVE_UNTIL_MS: "4102444800000", RELAY_BINDINGS_JSON: example },
+  additions: { RELAY_LIVE_UNTIL_MS: "4102444800000", RELAY_BINDINGS_JSON: filledJson },
 });
 const rejected = planDeploy({
   mode: "pilot-update",
   existingBindings: pilot,
   additions: { RELAY_BINDINGS_JSON: JSON.stringify({ bindings: [{ app_secret: "supersecretvalue" }] }) },
 });
-const init = planDeploy({ mode: "init", existingBindings: [], additions: { RELAY_BINDINGS_JSON: example } });
+const init = planDeploy({ mode: "init", existingBindings: [], additions: { RELAY_BINDINGS_JSON: filledJson } });
 
 const withExtra = [
   ...pilot.filter((item) => item.name !== "RELAY_DB"),
@@ -136,7 +174,11 @@ const noSecretLeak = JSON.stringify(added.ok ? added.plain_text_names : []).inde
 
 const report = {
   example_errors: exampleErrors,
-  same_grok_bot_allowed: sameBotErrors.length === 0,
+  template_unreplaced: exampleErrors.includes("unreplaced_placeholder"),
+  template_has_no_pilot_identity: !example.includes("3d97dad9-8a42-4cce-8c47-45d2bb72906d") && !example.includes("pilot-jiang-sicheng"),
+  copied_pilot_rejected: copied.errors.includes("copied_pilot_identity"),
+  filled_pairing_ok: filled.ok,
+  same_grok_bot_allowed: filled.ok,
   bad_secret_rejected: badErrors.includes("secret_value"),
   pilot_bindings_preserved: preserved,
   missing_binding_does_not_delete_others: missingKeepsOthers,
@@ -180,7 +222,10 @@ const report = {
 const ok = Object.entries(report)
   .filter(([key]) => key.endsWith("_verified") || key === "platform_plugin_install")
   .every(([, value]) => value === false) &&
-  report.example_errors.length === 0 &&
+  report.template_unreplaced &&
+  report.template_has_no_pilot_identity &&
+  report.copied_pilot_rejected &&
+  report.filled_pairing_ok &&
   report.same_grok_bot_allowed &&
   report.bad_secret_rejected &&
   report.pilot_bindings_preserved &&

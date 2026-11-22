@@ -3,7 +3,7 @@
   "not_a_platform_plugin": true,
   "schema": "opensic.feishu_connector/v1",
   "name": "opensic-feishu-connector",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "install": "manual_only",
   "platform_gap": {
     "feishu": "企业自建应用和事件请求地址在开发者后台手工填写。官方文档没有上传 zip 即安装连接器的接口。来源：https://open.feishu.cn/document/event-subscription-guide/event-subscriptions/event-subscription-configure-/choose-a-subscription-mode/send-notifications-to-developers-server （2025-04-07）。每个应用只有一个请求地址。",

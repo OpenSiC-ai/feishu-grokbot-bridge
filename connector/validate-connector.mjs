@@ -11,6 +11,17 @@ const APP_ID_RE = /^cli_[A-Za-z0-9]{4,64}$/;
 const BOT_OPEN_ID_RE = /^ou_[A-Za-z0-9]{4,64}$/;
 const ENV_NAME_RE = /^[A-Z][A-Z0-9_]{2,64}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Denylist. Not values to copy into a new pairing file. */
+const PILOT_BINDING_ID = "pilot-jiang-sicheng";
+const PILOT_GROK_BOT_ID = "3d97dad9-8a42-4cce-8c47-45d2bb72906d";
+const PILOT_SECRET_NAMES = new Set([
+  "PILOT_FEISHU_APP_SECRET",
+  "PILOT_FEISHU_ENCRYPT_KEY",
+  "PILOT_FEISHU_VERIFICATION_TOKEN",
+  "PILOT_GROK_WEBHOOK_URL",
+  "PILOT_GROK_WEBHOOK_BEARER",
+]);
+const PLACEHOLDER_BOT_ID = /^00000000-0000-4000-8000-0000000000[0-9a-f]{2}$/i;
 const SECRET_KEYS = new Set([
   "app_secret",
   "encrypt_key",
@@ -42,6 +53,11 @@ export function validateConnector(raw) {
     }
     if (typeof row.binding_id !== "string" || !BINDING_ID_RE.test(row.binding_id)) errors.push("binding_id");
     if (typeof row.grok_bot_id !== "string" || !UUID_RE.test(row.grok_bot_id)) errors.push("grok_bot_id");
+    if (row.binding_id === PILOT_BINDING_ID || row.grok_bot_id === PILOT_GROK_BOT_ID) errors.push("copied_pilot_identity");
+    if (typeof row.binding_id === "string" && row.binding_id.startsWith("replace-")) errors.push("unreplaced_placeholder");
+    if (typeof row.grok_bot_id === "string" && PLACEHOLDER_BOT_ID.test(row.grok_bot_id)) errors.push("unreplaced_placeholder");
+    if (typeof row.feishu_app_id === "string" && row.feishu_app_id.startsWith("cli_replace")) errors.push("unreplaced_placeholder");
+    if (typeof row.bot_open_id === "string" && row.bot_open_id.startsWith("ou_replace")) errors.push("unreplaced_placeholder");
     if (typeof row.feishu_app_id !== "string" || !APP_ID_RE.test(row.feishu_app_id)) errors.push("feishu_app_id");
     if (row.feishu_domain !== "https://open.feishu.cn" && row.feishu_domain !== "https://open.larksuite.com") {
       errors.push("feishu_domain");
@@ -63,9 +79,23 @@ export function validateConnector(raw) {
     }
     for (const [key, value] of Object.entries(secretEnv)) {
       if (!ENV_NAME_RE.test(String(value))) errors.push(`secret_env_${key}`);
+      if (PILOT_SECRET_NAMES.has(String(value))) errors.push("copied_pilot_identity");
+      if (String(value).includes("REPLACE")) errors.push("unreplaced_placeholder");
     }
   }
   return errors;
+}
+
+export function renderPairing(bindings) {
+  const document = {
+    schema: "opensic.feishu_connector/v1",
+    role: "end_user_pairing",
+    relay_operated_separately: true,
+    does_not_include: ["worker_script", "d1", "account_id", "secret_values"],
+    bindings,
+  };
+  const errors = validateConnector(JSON.stringify(document));
+  return { ok: errors.length === 0, document, errors };
 }
 
 function walk(value, errors, key = "") {
