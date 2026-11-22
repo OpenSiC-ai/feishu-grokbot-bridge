@@ -6,7 +6,7 @@ import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const version = "0.5.1";
+const version = "0.5.2";
 const bundle = process.argv[2];
 const outTar = process.argv[3];
 if (!bundle || !outTar) {
@@ -30,6 +30,7 @@ cpSync(path.join(here, "plan-deploy.mjs"), path.join(stage, "tools", "plan-deplo
 cpSync(path.join(here, "apply-plan.mjs"), path.join(stage, "tools", "apply-plan.mjs"));
 cpSync(path.join(here, "deploy-worker.sh"), path.join(stage, "tools", "deploy-worker.sh"));
 cpSync(path.join(here, "run-offline.mjs"), path.join(stage, "tools", "run-offline.mjs"));
+cpSync(path.join(here, "lifecycle.mjs"), path.join(stage, "tools", "lifecycle.mjs"));
 cpSync(path.join(here, "example.connector.json"), path.join(stage, "examples", "two-bindings.connector.json"));
 cpSync(path.join(here, "schema.connector.schema.json"), path.join(stage, "schema", "schema.connector.schema.json"));
 cpSync(path.join(here, "..", "worker", "migrations", "0001_relay_schema.sql"), path.join(stage, "schema", "0001_relay_schema.sql"));
@@ -55,7 +56,10 @@ writeFileSync(
 writeFileSync(
   path.join(stage, "TEST_RESULTS.txt"),
   [
-    "version 0.5.1",
+    "version 0.5.2",
+    "first create is PUT, not versions upload; versions cannot create a missing script",
+    "bind D1 and secret put are rejected before create_script",
+    "create API was not called",
     "npm test exit 0",
     "node vitest includes offline-isolate.test.ts",
     "package isolate-turns.mjs uses D1RelayStore and schema/0001_relay_schema.sql on node:sqlite",

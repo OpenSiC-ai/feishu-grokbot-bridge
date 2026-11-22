@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { planLifecycle } from "./lifecycle.mjs";
 import { PILOT_BASELINE_NAMES, planDeploy } from "./plan-deploy.mjs";
 import { validateConnector } from "./validate-connector.mjs";
 
@@ -84,6 +85,19 @@ writeFileSync(
     },
   })
 );
+const existsDir = mkdtempSync(path.join(tmpdir(), "opensic-exists-"));
+const existsPath = path.join(existsDir, "settings.json");
+writeFileSync(existsPath, JSON.stringify({ success: true, result: { bindings: [{ name: "RELAY_DRY_RUN", type: "plain_text" }] } }));
+let initRefusedWhenPresent = false;
+try {
+  execFileSync("bash", [path.join(here, "deploy-worker.sh"), "init"], {
+    cwd: here,
+    encoding: "utf8",
+    env: { ...process.env, SETTINGS_FIXTURE: existsPath, CONFIRM_DEPLOY: "" },
+  });
+} catch (error) {
+  initRefusedWhenPresent = String(error.stderr || "").includes("init_refused_script_exists");
+}
 const initShell = execFileSync("bash", [path.join(here, "deploy-worker.sh"), "init"], {
   cwd: here,
   encoding: "utf8",
@@ -138,6 +152,26 @@ const report = {
     !init.metadata.bindings.some((binding) => binding.name === "RELAY_DB" || binding.type === "d1") &&
     initShell.includes("init_does_not_bind_d1_or_secrets"),
   schema_sql_present: schemaSql.includes("conversation_turns") && schemaSql.includes("capabilities"),
+  secret_before_create_rejected: planLifecycle(["secret_put"]).error === "before_create",
+  bind_before_create_rejected: planLifecycle(["bind_d1"]).error === "before_create",
+  schema_before_create_rejected: planLifecycle(["apply_schema"]).error === "before_create",
+  pilot_update_before_create_rejected: planLifecycle(["pilot_update"]).error === "before_create",
+  lifecycle_create_then_configure: (() => {
+    const planned = planLifecycle(["create_script", "bind_d1", "apply_schema", "secret_put", "pilot_update"]);
+    const created = planned.trace[0];
+    return (
+      planned.ok &&
+      planned.api_called === false &&
+      created.api.startsWith("PUT ") &&
+      created.versions_api === false &&
+      created.sends_observability === false &&
+      created.switches_closed === true &&
+      initShell.includes("first_create_api=PUT") &&
+      initShell.includes("versions_upload_cannot_create_missing_script=true") &&
+      initShell.includes("api_called=false") &&
+      initRefusedWhenPresent
+    );
+  })(),
   isolate_turns_ok: isolateReport === null ? true : isolateReport.ok === true && isolateReport.grok_native_context_verified === false,
   real_account_config_verified: false,
   grok_native_context_verified: false,
@@ -159,6 +193,11 @@ const ok = Object.entries(report)
   report.init_does_not_include_secret_values &&
   report.init_does_not_bind_d1 &&
   report.schema_sql_present &&
-  report.isolate_turns_ok;
+  report.isolate_turns_ok &&
+  report.secret_before_create_rejected &&
+  report.bind_before_create_rejected &&
+  report.schema_before_create_rejected &&
+  report.pilot_update_before_create_rejected &&
+  report.lifecycle_create_then_configure;
 console.log(JSON.stringify({ ...report, ok }));
 if (!ok) process.exit(1);

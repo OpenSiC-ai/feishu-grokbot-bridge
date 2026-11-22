@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # pilot-update inherits every binding name from GET /settings.
 # Optional plain text: RELAY_LIVE_UNTIL_MS and RELAY_BINDINGS_JSON only.
-# init creates a new worker's non-secret defaults. It does not create D1,
-# bind RELAY_DB, apply schema, or upload secret values. Run it only on a
-# worker that has no bindings yet. Later updates use pilot-update.
-# Neither mode PATCHes script-settings, so observability and logpush are not sent.
+# init is the first create, only while the script does not exist.
+# POST .../versions cannot create that script. Official note:
+# https://developers.cloudflare.com/workers/versions-and-deployments/deployment-management/
+# The stable first upload is PUT /accounts/{account_id}/workers/scripts/{script_name}
+# https://developers.cloudflare.com/workers/platform/infrastructure-as-code/
+# That PUT implicitly creates a version and deployment. This script does not
+# PATCH script-settings and does not send observability or logpush.
 # Do not use wrangler deploy.
+# Bind RELAY_DB, apply schema, and secret put only after the script exists.
+# Later code updates use pilot-update.
 set -euo pipefail
 
 MODE=${1:-pilot-update}
@@ -20,7 +25,17 @@ SCRIPT_NAME=${SCRIPT_NAME:-feishu-grokbot-relay-pilot}
 WORKDIR=$(mktemp -d)
 trap 'rm -rf "$WORKDIR"' EXIT
 
-if [[ -n "${SETTINGS_FIXTURE:-}" ]]; then
+if [[ "$MODE" == "init" && -n "${SETTINGS_FIXTURE:-}" ]]; then
+  python3 - "$SETTINGS_FIXTURE" <<'PY'
+import json, sys
+payload = json.load(open(sys.argv[1]))
+if payload.get("success"):
+    sys.stderr.write("init_refused_script_exists\n")
+    sys.exit(2)
+PY
+fi
+
+if [[ -n "${SETTINGS_FIXTURE:-}" && "$MODE" == "pilot-update" ]]; then
   cp "${SETTINGS_FIXTURE}" "${WORKDIR}/settings.json"
 elif [[ "$MODE" == "pilot-update" ]]; then
   : "${CLOUDFLARE_ACCOUNT_ID:?set CLOUDFLARE_ACCOUNT_ID}"
@@ -37,8 +52,13 @@ node "$(dirname "$0")/apply-plan.mjs" "${WORKDIR}/settings.json" "${WORKDIR}/met
 
 if [[ "${CONFIRM_DEPLOY:-}" != "yes" ]]; then
   echo "plan_only inherit_without_upload"
+  echo "api_called=false"
   if [[ "$MODE" == "init" ]]; then
+    echo "first_create_api=PUT"
+    echo "versions_upload_cannot_create_missing_script=true"
     echo "init_does_not_bind_d1_or_secrets"
+    echo "switches_closed=true"
+    echo "script_existence_api_checked=false"
   fi
   exit 0
 fi
@@ -49,6 +69,27 @@ fi
 : "${CLOUDFLARE_API_TOKEN:?}"
 : "${CLOUDFLARE_ACCOUNT_ID:?}"
 API="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${SCRIPT_NAME}"
+if [[ "$MODE" == "init" ]]; then
+  curl -sS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+    "${API}/settings" -o "${WORKDIR}/live-settings.json"
+  python3 - "${WORKDIR}/live-settings.json" <<'PY'
+import json, sys
+payload = json.load(open(sys.argv[1]))
+if payload.get("success"):
+    sys.stderr.write("init_refused_script_exists\n")
+    sys.exit(2)
+sys.stderr.write("script_absent\n")
+PY
+  curl -sS -X PUT \
+    -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+    -F "metadata=@${WORKDIR}/metadata.json;type=application/json" \
+    -F "index.js=@${MODULE};type=application/javascript+module" \
+    "${API}" \
+    -o "${WORKDIR}/put.json"
+  python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p.get("success")' "${WORKDIR}/put.json"
+  echo "created_script_without_script_settings_patch"
+  exit 0
+fi
 curl -sS -X POST \
   -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
   -F "metadata=@${WORKDIR}/metadata.json;type=application/json" \

@@ -6,7 +6,7 @@
 
 - 飞书企业自建应用要在开发者后台手工创建。事件订阅是在「开发配置 > 事件与回调」里把请求地址填成你的 Worker URL 再保存。每个应用只有一个请求地址。文档：[将事件发送至开发者服务器](https://open.feishu.cn/document/event-subscription-guide/event-subscriptions/event-subscription-configure-/choose-a-subscription-mode/send-notifications-to-developers-server?lang=zh-CN)。没有「上传这个 zip 就装好飞书应用」的接口。
 - 既有 Grok Bot 的 MCP 地址和 Bearer、例程 webhook 地址和 Bearer，都要手工填。本包不调用 xAI 模型 API，也不能代替例程自己的记忆。
-- Cloudflare 上传版本用 `POST /accounts/{account_id}/workers/scripts/{script_name}/versions?bindings_inherit=strict`。`observability` 和 `logpush` 不在这次上传里发。不要用 `wrangler deploy`。
+- 脚本还不存在时，不能用 `POST .../versions` 做第一次上传。官方写明第一次必须先有脚本，`wrangler versions upload` 会失败：[Deployment management](https://developers.cloudflare.com/workers/versions-and-deployments/deployment-management/)。本包不用 `wrangler deploy`，因为它会再 PATCH script-settings。稳定的首次创建是 `PUT /accounts/{account_id}/workers/scripts/{script_name}`，官方写明这会隐式创建 version 和 deployment：[Infrastructure as Code](https://developers.cloudflare.com/workers/platform/infrastructure-as-code/)。这次没有调用这个 API。PUT 的 metadata 不带 `observability` 和 `logpush`。平台在首次创建时的默认日志值，没有对真实账号验证。
 
 ## 名字和值分别放哪里
 
@@ -28,9 +28,11 @@
 
 ## 从零配置
 
-1. 在飞书开放平台创建企业自建应用，打开机器人。先只加 `im:message.p2p_msg:readonly` 和 `im:message.group_at_msg:readonly`。需要真正回信时再加 `im:message:send_as_bot`。不要加 `im:message.group_msg`。
+顺序不能倒。脚本还不存在时，不能绑定 `RELAY_DB`，也不能 `wrangler secret put`。`node tools/run-offline.mjs` 会拒绝「先绑定或先写 Secret、后创建脚本」。
+
+1. 在飞书开放平台创建企业自建应用，打开机器人。先只加 `im:message.p2p_msg:readonly` 和 `im:message.group_at_msg:readonly`。需要真正回信时再加 `im:message:send_as_bot`。不要加 `im:message.group_msg`。这一步不碰 Cloudflare。
 2. 复制 `examples/two-bindings.connector.json`。按上一节改非 Secret 字段和 Secret 名字。同一个 Grok Bot id 可以出现在两条飞书入口上。两条的 `binding_id` 和 `feishu_app_id` 不能重复。文件里没有群 id 或线程 id。
-3. 在本目录执行，确认离线检查通过：
+3. 在本目录先做离线检查。此时还没有 Worker 脚本：
 
 ```bash
 node tools/validate-connector.mjs examples/two-bindings.connector.json
@@ -38,20 +40,29 @@ node tools/run-offline.mjs
 node tools/isolate-turns.mjs
 ```
 
-4. 创建 D1 并执行本包里的 schema。`tools/deploy-worker.sh init` 不会创建数据库、不会绑定 `RELAY_DB`、不会执行 SQL，也不会写入 Secret。库名由你定，不要把 database id 写进本包。
+4. 创建脚本，并且保持发送开关全部关闭。没有 `CONFIRM_DEPLOY=yes` 时下面的命令只打印计划，不访问 API。计划是 `PUT /accounts/{account_id}/workers/scripts/{script_name}`，不是 versions 上传。metadata 只有四个明文：`RELAY_DRY_RUN=true`，`RELAY_GROK_DISPATCH_LIVE=false`，`RELAY_FEISHU_EGRESS_LIVE=false`，`ENABLE_PILOT_SYNTHETIC_INGRESS=false`。不包含 `RELAY_DB`，不包含 Secret，不包含 `observability` 或 `logpush`，也不 PATCH script-settings。
+
+```bash
+bash tools/deploy-worker.sh init worker/index.js
+```
+
+真正要创建时才在你自己的环境加 `CONFIRM_DEPLOY=yes`，并提供 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID`。本包不带这些值，这次也没有执行。脚本若已经存在，init 会拒绝，避免覆盖。缺 D1 或 Secret 时 Worker 不会因此打开发送：这四个开关保持关闭，dry-run 和 live 关闭时本来就不发请求。
+
+5. 脚本已经存在之后，再准备 D1 和 Secret。schema 在本包 `schema/0001_relay_schema.sql`。库名和 database id 由你定，不要写进本包。
 
 ```bash
 npx wrangler d1 create <你的库名>
 npx wrangler d1 execute <你的库名> --remote --file=schema/0001_relay_schema.sql
 ```
 
-schema 文件就是本包的 `schema/0001_relay_schema.sql`。然后在 Cloudflare 控制台把这个库绑到 Worker，绑定名必须是 `RELAY_DB`。
+然后在 Cloudflare 控制台把这个库绑到已经存在的脚本上，绑定名必须是 `RELAY_DB`。对 D1 执行 SQL 本身不调用 Worker；绑定这个名字必须等脚本存在。
 
-5. 用 `npx wrangler secret put <名字>` 写入 `RELAY_MCP_HTTP_BEARER`，以及连接器里每个 `secret_env` 指向的名字。命令会提示输入。不要把值放在命令后面。Grok MCP 连接里的 Bearer 与 `RELAY_MCP_HTTP_BEARER` 使用同一串。每个 binding 的 webhook URL 和 webhook Bearer 写入该 binding 自己的 Secret 名。
-6. 新 Worker 先上传代码：`bash tools/deploy-worker.sh init worker/index.js`。没有 `CONFIRM_DEPLOY=yes` 时只做计划，不上传。`init` 只适合还没有任何绑定的新脚本，它只带四个安全默认值：`RELAY_DRY_RUN=true`，两个 live 开关和 synthetic 都是 false。已有绑定的 Worker 改用 `bash tools/deploy-worker.sh pilot-update worker/index.js`。试点更新继承 GET settings 里的每一个名字，包括已经绑上的 `RELAY_DB` 和 Secret，不会按写死的名单删除。可选明文只有 `RELAY_LIVE_UNTIL_MS` 和 `RELAY_BINDINGS_JSON`。不要把 Secret 值放进这两个变量。
-7. 真正上传还要你自己的 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID`。本包不带这些值，也不调用 `wrangler deploy`。
-8. 把飞书请求地址设为 `https://<你的域名>/feishu/<binding_id>/events`。把既有 Bot 的 MCP 指到 `https://<你的域名>/mcp`，Bearer 用第 5 步那一串。
-9. 真实派发和飞书出站默认关闭。要开窗口，必须另设还没到期的 13 位毫秒 `RELAY_LIVE_UNTIL_MS`。缺这个值不会发请求。
+6. 仍然在脚本存在之后，用 `npx wrangler secret put <名字>` 写入 `RELAY_MCP_HTTP_BEARER`，以及连接器里每个 `secret_env` 指向的名字。命令会提示输入。不要把值放在命令后面。Grok MCP 连接里的 Bearer 与 `RELAY_MCP_HTTP_BEARER` 使用同一串。每个 binding 的 webhook URL 和 webhook Bearer 写入该 binding 自己的 Secret 名。
+7. 以后改代码用 `bash tools/deploy-worker.sh pilot-update worker/index.js`。它 GET settings，再 `POST .../versions?bindings_inherit=strict`，继承每一个已有名字，包括 `RELAY_DB` 和 Secret。不要再用 init。可选明文只有 `RELAY_LIVE_UNTIL_MS` 和 `RELAY_BINDINGS_JSON`。不要把 Secret 值放进这两个变量。发送开关在你明确改掉之前保持第 4 步的关闭值。
+8. 把飞书请求地址设为 `https://<你的域名>/feishu/<binding_id>/events`。把既有 Bot 的 MCP 指到 `https://<你的域名>/mcp`，Bearer 用第 6 步那一串。
+9. 要开真实派发或飞书出站，必须另设还没到期的 13 位毫秒 `RELAY_LIVE_UNTIL_MS`，并单独打开对应开关。缺截止时间不会发请求。
+
+初始化没做完时不要打开这些开关。这次没有创建脚本，没有上传，没有读取 Secret。首次 PUT 的真实结果，包括平台默认日志，都还没验证。mock 不能代替那一次调用。
 
 `isolate-turns.mjs` 用本包 schema 在本机 sqlite 上跑 `D1RelayStore` 和 Worker 的派发代码。它看到同一 Bot 的两个 binding 在不同群、线程和用户上的 webhook `prior_turns` 不串线，回复后的下一轮带回上下文，伪造 capability 会被拒绝。这不是远程 D1，不是 workerd 入口，也没有验证群 @ 过滤、真实 strict 上传、第二个真实 Bot，或 Grok 例程是否使用 `prior_turns`。mock 不能代替这些。
 
