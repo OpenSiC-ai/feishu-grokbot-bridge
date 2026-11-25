@@ -218,16 +218,16 @@ describe("worker entry isolates two feishu apps", () => {
 
       const tokens = feishuHits.filter((hit) => hit.url?.includes("tenant_access_token"));
       const replies = feishuHits.filter((hit) => hit.url?.includes("/reply"));
-      const edits = feishuHits.filter((hit) => hit.url?.includes("/messages/om_ack") && !hit.url?.includes("/reply"));
-      expect(replies.every((hit) => hit.body.includes("已收到，正在思考"))).toBe(true);
-      expect(edits.map((hit) => JSON.parse(hit.body).content)).toEqual([
+      const answers = replies.filter((hit) => hit.body.includes("reply-a") || hit.body.includes("reply-b"));
+      expect(replies.some((hit) => hit.body.includes("已收到，正在思考"))).toBe(true);
+      expect(answers.map((hit) => JSON.parse(hit.body).content)).toEqual([
         JSON.stringify({ text: "reply-a" }),
         JSON.stringify({ text: "reply-b" }),
       ]);
       expect(tokens.some((hit) => hit.body.includes("secret-entry-a"))).toBe(true);
       expect(tokens.some((hit) => hit.body.includes("secret-entry-b"))).toBe(true);
-      expect(JSON.stringify(edits[0])).not.toContain("reply-b");
-      expect(JSON.stringify(edits[1])).not.toContain("secret-entry-a");
+      expect(JSON.stringify(answers[0])).not.toContain("reply-b");
+      expect(JSON.stringify(answers[1])).not.toContain("secret-entry-a");
     } finally {
       await worker.stop();
       await feishu.close();

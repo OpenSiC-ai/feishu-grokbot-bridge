@@ -117,7 +117,7 @@ export async function runTurnIsolation(schemaSql: string): Promise<Record<string
       .slice(0, answerHit ? hits.indexOf(answerHit) : 0)
       .reverse()
       .find((hit) => hit.url.includes("tenant_access_token"));
-    if (!answerHit || answerHit.url.includes("/reply")) return fail("second_reply");
+    if (!answerHit || !answerHit.url.includes("/reply")) return fail("reply_not_new_message");
     if (!answerToken?.body.includes("cli_isolateappa") || !answerToken.body.includes("fixture-app-secret-a")) {
       return fail("capability_app");
     }

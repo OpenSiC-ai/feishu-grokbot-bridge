@@ -108,7 +108,7 @@ describe("thinking placeholder", () => {
     expect(reply?.body).not.toContain("oc_should_not_leak");
   });
 
-  it("edits the ack message and does not post a second reply", async () => {
+  it("sends the answer as a new reply after the ack, and only once", async () => {
     const { calls, fetchImpl } = mockFeishu();
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: config(), store, fetchImpl, now: () => 5_000 });
@@ -119,30 +119,38 @@ describe("thinking placeholder", () => {
     const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
     expect(answer.ok).toBe(true);
     const posts = calls.filter((call) => call.method === "POST" && call.url.includes("/reply"));
-    const edits = calls.filter((call) => call.method === "PUT");
-    expect(posts).toHaveLength(1);
-    expect(edits).toHaveLength(1);
-    expect(edits[0]?.url).toBe(`https://open.feishu.cn/open-apis/im/v1/messages/${ACK}`);
-    expect(JSON.parse(JSON.parse(edits[0]!.body).content)).toEqual({ text: "正式答案" });
-    expect(edits[0]?.body).not.toContain("chat_id");
-  });
-
-  it("keeps the ack when Feishu returns 230075 and does not send another message", async () => {
-    const { calls, fetchImpl } = mockFeishu(230075);
-    const orch = new RelayOrchestrator({
-      config: config(),
-      store: new MemoryRelayStore(),
-      fetchImpl,
-      now: () => 5_000,
-    });
-    const inbound = await orch.handleFeishuMessage(APP, message());
-    const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
-    expect(answer).toMatchObject({ ok: false, error: "feishu_edit_expired" });
-    expect(calls.filter((call) => call.method === "POST" && call.url.includes("/reply"))).toHaveLength(1);
-    expect(calls.filter((call) => call.method === "PUT")).toHaveLength(1);
+    expect(posts).toHaveLength(2);
+    expect(posts.every((call) => call.url === `https://open.feishu.cn/open-apis/im/v1/messages/${INBOUND}/reply`)).toBe(true);
+    expect(JSON.parse(JSON.parse(posts[0]!.body).content)).toEqual({ text: PLACEHOLDER_TEXT });
+    expect(JSON.parse(JSON.parse(posts[1]!.body).content)).toEqual({ text: "正式答案" });
+    expect(JSON.parse(posts[0]!.body).uuid).not.toBe(JSON.parse(posts[1]!.body).uuid);
+    expect(calls.filter((call) => call.method === "PUT")).toHaveLength(0);
     const again = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "再试一次" });
     expect(again.duplicate).toBe(true);
-    expect(calls.filter((call) => call.method === "POST" && call.url.includes("/reply"))).toHaveLength(1);
+    expect(calls.filter((call) => call.method === "POST" && call.url.includes("/reply"))).toHaveLength(2);
+  });
+
+  it("still sends the answer when the ack fails", async () => {
+    const { calls, fetchImpl } = mockFeishu();
+    fetchImpl.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = String(init?.body ?? "");
+      calls.push({ url, method, body });
+      if (url.includes("grok.example")) return new Response("ok", { status: 200 });
+      if (url.includes("tenant_access_token")) {
+        return Response.json({ code: 0, tenant_access_token: TOKEN, expire: 7200 });
+      }
+      if (body.includes(PLACEHOLDER_TEXT)) return Response.json({ code: 230001, msg: "bad" });
+      return Response.json({ code: 0, data: { message_id: "om_answermessage1" } });
+    });
+    const orch = new RelayOrchestrator({ config: config(), store: new MemoryRelayStore(), fetchImpl, now: () => 5_000 });
+    const inbound = await orch.handleFeishuMessage(APP, message());
+    const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
+    expect(answer.ok).toBe(true);
+    const posts = calls.filter((call) => call.method === "POST" && call.url.includes("/reply"));
+    expect(posts).toHaveLength(2);
+    expect(JSON.parse(JSON.parse(posts[1]!.body).content)).toEqual({ text: "正式答案" });
   });
 
   it("makes no feishu fetch when egress is off", async () => {

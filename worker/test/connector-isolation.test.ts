@@ -133,8 +133,8 @@ describe("multi-binding isolation", () => {
     const urls = fetchImpl.mock.calls.map((call) => String(call[0]));
     expect(urls.filter((url) => url.includes("/reply"))).toEqual([
       `https://open.feishu.cn/open-apis/im/v1/messages/${msg.messageId}/reply`,
+      `https://open.feishu.cn/open-apis/im/v1/messages/${msg.messageId}/reply`,
     ]);
-    expect(urls.filter((url) => url.endsWith("/messages/om_outplaceholder"))).toHaveLength(1);
     const tokenBody = String(fetchImpl.mock.calls.find((call) => String(call[0]).includes("tenant_access_token"))?.[1]?.body);
     expect(tokenBody).toContain(botA.feishuAppId);
     expect(tokenBody).not.toContain(botB.feishuAppId);

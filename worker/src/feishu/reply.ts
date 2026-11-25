@@ -19,6 +19,8 @@ export type FeishuReplyDeps = {
   replyTimeoutMs?: number;
   liveUntilMs?: LiveUntilMs;
   nowMs?: () => number;
+  /** Feishu dedups identical uuids for one hour. The ack and the answer must differ. */
+  uuidMaterial?: string;
 };
 
 /** Shown immediately, then replaced by the routine's answer when Feishu still allows edits. */
@@ -73,7 +75,7 @@ export async function sendFeishuTextReply(
   if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
     return { ok: false, dryRun: false, error: "live_window_closed" };
   }
-  const uuid = (await sha256Hex(ctx.capabilityToken)).slice(0, 50);
+  const uuid = (await sha256Hex(deps.uuidMaterial ?? ctx.capabilityToken)).slice(0, 50);
   const replyUrl = `${origin}/open-apis/im/v1/messages/${encodeURIComponent(ctx.messageId)}/reply`;
   let response: Response;
   try {
@@ -116,82 +118,6 @@ export async function sendFeishuTextReply(
   }
   const feishuMessageId = typeof payload.data?.message_id === "string" ? payload.data.message_id : undefined;
   return { ok: true, dryRun: false, feishuMessageId };
-}
-
-/**
- * Edit a message this bot already sent. Official API:
- * PUT /open-apis/im/v1/messages/:message_id
- * https://open.feishu.cn/document/server-docs/im-v1/message/update
- * 230075 means the enterprise edit window has passed. 230072 means the 20-edit cap.
- * Callers must not send a second message after either result.
- */
-export async function editFeishuTextMessage(
-  binding: BindingConfig,
-  messageId: string,
-  text: string,
-  deps: FeishuReplyDeps
-): Promise<FeishuSendResult> {
-  if (!deps.egressLive) {
-    return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled" };
-  }
-  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
-    return { ok: false, dryRun: false, error: "live_window_closed" };
-  }
-  const origin = feishuOrigin(binding.feishuDomain);
-  const secret = binding.feishuAppSecret?.trim() ?? "";
-  if (!origin || !APP_ID_RE.test(binding.feishuAppId) || secret.length < 8) {
-    return { ok: false, dryRun: false, error: "feishu_egress_not_configured" };
-  }
-  if (!MESSAGE_ID_RE.test(messageId)) {
-    return { ok: false, dryRun: false, error: "feishu_reply_target_invalid" };
-  }
-  const replyText = text.trim();
-  if (!replyText) return { ok: false, dryRun: false, error: "empty_text" };
-  if (replyText.length > MAX_TEXT) return { ok: false, dryRun: false, error: "text_too_long" };
-
-  const fetchImpl = deps.fetchImpl ?? fetch;
-  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
-    return { ok: false, dryRun: false, error: "live_window_closed" };
-  }
-  const token = await fetchTenantToken(fetchImpl, origin, binding.feishuAppId, secret, deps.tokenTimeoutMs ?? 4_000);
-  if (!token.ok) return { ok: false, dryRun: false, error: "feishu_token_failed" };
-
-  let response: Response;
-  try {
-    response = await fetchWithTimeout(
-      fetchImpl,
-      `${origin}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`,
-      {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${token.token}`,
-          "Content-Type": "application/json; charset=utf-8",
-        },
-        body: JSON.stringify({
-          msg_type: "text",
-          content: JSON.stringify({ text: replyText }),
-        }),
-      },
-      deps.replyTimeoutMs ?? 8_000
-    );
-  } catch {
-    return { ok: false, dryRun: false, error: "feishu_edit_unknown", outcome: "unknown" };
-  }
-  if (response.status === 429) return { ok: false, dryRun: false, error: "feishu_rate_limited" };
-  if (response.status >= 500 || response.status === 408) {
-    return { ok: false, dryRun: false, error: "feishu_edit_unknown", outcome: "unknown" };
-  }
-  let payload: { code?: unknown };
-  try {
-    payload = (await response.json()) as { code?: unknown };
-  } catch {
-    return { ok: false, dryRun: false, error: "feishu_edit_unknown", outcome: "unknown" };
-  }
-  if (payload.code === 230075 || payload.code === 230072) {
-    return { ok: false, dryRun: false, error: "feishu_edit_expired" };
-  }
-  if (payload.code !== 0) return { ok: false, dryRun: false, error: "feishu_edit_rejected" };
-  return { ok: true, dryRun: false, feishuMessageId: messageId };
 }
 
 function feishuOrigin(domain: string | undefined): string | undefined {

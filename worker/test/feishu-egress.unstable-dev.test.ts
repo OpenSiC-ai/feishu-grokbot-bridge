@@ -181,12 +181,12 @@ describe("feishu egress workerd simulation", () => {
       const edits = seen.filter((hit) => hit.method === "PUT");
       const tokens = seen.filter((hit) => hit.url?.includes("tenant_access_token"));
       expect(tokens.length).toBeGreaterThanOrEqual(1);
-      expect(replies).toHaveLength(1);
-      expect(edits).toHaveLength(1);
+      expect(replies).toHaveLength(2);
+      expect(edits).toHaveLength(0);
       expect(replies[0]?.url).toContain(`/im/v1/messages/${messageId}/reply`);
+      expect(replies[1]?.url).toContain(`/im/v1/messages/${messageId}/reply`);
       expect(replies[0]?.body).toContain("已收到，正在思考");
-      expect(edits[0]?.url).toContain("/im/v1/messages/om_createdbymock01");
-      expect(edits[0]?.body).toContain("mock reply");
+      expect(replies[1]?.body).toContain("mock reply");
       expect(replies[0]?.body).not.toContain("oc_");
       expect(elapsedMs).toBeLessThan(5000);
     } finally {

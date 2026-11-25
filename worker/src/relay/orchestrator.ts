@@ -1,5 +1,5 @@
 import type { BindingConfig, RelayConfig } from "../config";
-import { editFeishuTextMessage, PLACEHOLDER_TEXT, sendFeishuTextReply } from "../feishu/reply";
+import { PLACEHOLDER_TEXT, sendFeishuTextReply } from "../feishu/reply";
 import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
 import { feishuEgressLive, grokDispatchLive, wantsGrokDispatch } from "../lib/egress";
 import { liveWindowOpen } from "../lib/live-window";
@@ -212,43 +212,15 @@ export class RelayOrchestrator {
     }
     if (claim === "in_flight") return { ok: false, error: "reply_in_flight" };
 
-    let placeholderId: string | undefined;
-    try {
-      placeholderId = await this.placeholderMessageId(ctx);
-    } catch (error) {
-      if (!(error instanceof PlaceholderBlocked)) throw error;
-      await this.deps.store.recordOutbound({
-        idempotencyKey: outKey,
-        capabilityToken: args.capabilityToken,
-        status: "edit_kept",
-        atMs: now,
-      });
-      return { ok: false, error: "feishu_placeholder_pending" };
-    }
-    const send = placeholderId
-      ? await editFeishuTextMessage(binding, placeholderId, trimmed, {
-          egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
-          liveUntilMs: this.deps.config.liveUntilMs,
-          nowMs: () => this.nowMs(),
-          fetchImpl: this.deps.fetchImpl,
-        })
-      : await sendFeishuTextReply(binding, ctx, trimmed, {
-          egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
-          liveUntilMs: this.deps.config.liveUntilMs,
-          nowMs: () => this.nowMs(),
-          fetchImpl: this.deps.fetchImpl,
-        });
+    await this.waitForPlaceholder(ctx);
+    const send = await sendFeishuTextReply(binding, ctx, trimmed, {
+      egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
+      liveUntilMs: this.deps.config.liveUntilMs,
+      nowMs: () => this.nowMs(),
+      fetchImpl: this.deps.fetchImpl,
+    });
 
     if (!send.ok) {
-      if (placeholderId) {
-        await this.deps.store.recordOutbound({
-          idempotencyKey: outKey,
-          capabilityToken: args.capabilityToken,
-          status: send.outcome === "unknown" ? "unknown" : "edit_kept",
-          atMs: now,
-        });
-        return { ok: false, error: publicReplyError(send.error) };
-      }
       await this.deps.store.recordOutbound({
         idempotencyKey: outKey,
         capabilityToken: args.capabilityToken,
@@ -286,6 +258,7 @@ export class RelayOrchestrator {
         liveUntilMs: this.deps.config.liveUntilMs,
         nowMs: () => this.nowMs(),
         fetchImpl: this.deps.fetchImpl,
+        uuidMaterial: `${ctx.capabilityToken}:ack`,
       });
       if (sent.ok && sent.feishuMessageId) {
         await this.deps.store.setPlaceholder(ctx.capabilityToken, "sent", sent.feishuMessageId);
@@ -300,25 +273,21 @@ export class RelayOrchestrator {
     }
   }
 
-  private async placeholderMessageId(ctx: RelayContext): Promise<string | undefined> {
-    if (!feishuEgressLive(this.deps.config, this.nowMs())) return undefined;
+  /** Wait until the ack is sent, failed, or the wait expires. Then the answer is still sent. */
+  private async waitForPlaceholder(ctx: RelayContext): Promise<void> {
+    if (!feishuEgressLive(this.deps.config, this.nowMs())) return;
     const deadline = Date.now() + PLACEHOLDER_WAIT_MS;
+    const noneDeadline = Date.now() + 300;
     let current = await this.deps.store.getContext(ctx.capabilityToken, this.nowMs());
     while (current && Date.now() < deadline) {
-      if (current.placeholderState === "sent" && current.placeholderMessageId) return current.placeholderMessageId;
-      if (current.placeholderState === "failed") return undefined;
-      if (current.placeholderState === "uncertain") {
-        throw new PlaceholderBlocked();
-      }
-      if (current.placeholderState !== "pending") return undefined;
+      const state = current.placeholderState ?? "none";
+      if (state === "sent" || state === "failed" || state === "uncertain") return;
+      if (state === "none" && Date.now() >= noneDeadline) return;
       await new Promise((resolve) => setTimeout(resolve, 50));
       current = await this.deps.store.getContext(ctx.capabilityToken, this.nowMs());
     }
-    throw new PlaceholderBlocked();
   }
 }
-
-class PlaceholderBlocked extends Error {}
 
 const PUBLIC_REPLY_ERRORS = new Set([
   "feishu_egress_not_configured",
@@ -330,10 +299,6 @@ const PUBLIC_REPLY_ERRORS = new Set([
   "live_window_closed",
   "empty_text",
   "text_too_long",
-  "feishu_edit_expired",
-  "feishu_edit_rejected",
-  "feishu_edit_unknown",
-  "feishu_placeholder_pending",
 ]);
 
 const PLACEHOLDER_WAIT_MS = 8_000;

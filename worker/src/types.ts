@@ -56,7 +56,7 @@ export type DispatchRecord = {
 export type OutboundSendRecord = {
   idempotencyKey: string;
   capabilityToken: string;
-  status: "pending" | "sent" | "duplicate" | "dry_run" | "failed" | "unknown" | "edit_kept";
+  status: "pending" | "sent" | "duplicate" | "dry_run" | "failed" | "unknown";
   atMs: number;
 };
 

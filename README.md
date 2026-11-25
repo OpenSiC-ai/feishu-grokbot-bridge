@@ -15,7 +15,7 @@ OpenSiC 飞书与既有 Grok Bot 的桥。本分支落地的是 Cloudflare Worke
 - 缺 Encrypt Key、Verification Token、真实 `cli_` App ID 或机器人 `ou_` open_id 时，该路由 **503 失败关闭**。健康检查用 `feishu_crypto_ingress.status` 说明这件事，`live_feishu_verified` 固定为 false。
 - 默认仍然是：`RELAY_DRY_RUN=true`，`RELAY_FEISHU_EGRESS_LIVE=false`，`RELAY_GROK_DISPATCH_LIVE=false`，`ENABLE_PILOT_SYNTHETIC_INGRESS=false`。
 
-真实派发和飞书出站还要有未过期的 `RELAY_LIVE_UNTIL_MS`。缺这个截止时间就不会发请求。出站打开时，Worker 会在把消息交给例程之前异步回复「已收到，正在思考…」，正式答案再编辑同一条；编辑失败（含飞书 230075）就留下占位，不再另发一条。现网还没有这个行为。当前阶段材料在 [docs/STAGE_FEISHU_CHAT_ZH.md](docs/STAGE_FEISHU_CHAT_ZH.md)。多 Bot 的无 Secret 示例在 `connector/`，不代表第二套账号已经配上。
+真实派发和飞书出站还要有未过期的 `RELAY_LIVE_UNTIL_MS`。缺这个截止时间就不会发请求。出站打开时，Worker 会在把消息交给例程之前异步回复「已收到，正在思考…」，正式答案再另发一条新消息。占位留下，不编辑、不撤回。占位失败或超时后仍然发送正式答案，同一条入站只发一次正式回复。现网还没有这个行为。当前阶段材料在 [docs/STAGE_FEISHU_CHAT_ZH.md](docs/STAGE_FEISHU_CHAT_ZH.md)。多 Bot 的无 Secret 示例在 `connector/`，不代表第二套账号已经配上。
 
 ## 文档
 
