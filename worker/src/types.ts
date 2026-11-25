@@ -18,7 +18,7 @@ export type RelayContext = {
   expiresAtMs: number;
   mentionedBot: boolean;
   replyCompleted?: boolean;
-  /** Feishu reaction_id for THINKING on the inbound message. */
+  /** Feishu reaction_id for the receipt emoji on the inbound message. */
   reactionId?: string;
   /** Inbound message the reaction was added to. */
   reactionMessageId?: string;

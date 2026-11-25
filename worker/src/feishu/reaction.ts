@@ -2,8 +2,11 @@ import type { BindingConfig } from "../config";
 import { liveWindowOpen, type LiveUntilMs } from "../lib/live-window";
 import { feishuOrigin, fetchTenantToken, fetchWithTimeout } from "./tenant";
 
-/** Official emoji for "thinking". https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message-reaction/emojis-introduce */
-export const THINKING_EMOJI = "THINKING";
+/**
+ * Receipt emoji: light-blue speech bubble with three dots.
+ * https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message-reaction/emojis-introduce
+ */
+export const RECEIPT_EMOJI_TYPE = "Status_PrivateMessage";
 
 const MESSAGE_ID_RE = /^om_[A-Za-z0-9]{8,128}$/;
 const REACTION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -16,7 +19,7 @@ export type ReactionCallDeps = {
   timeoutMs?: number;
   liveUntilMs?: LiveUntilMs;
   nowMs?: () => number;
-  /** Cleanup of THINKING may run after the reply window has closed. */
+  /** Cleanup of the receipt emoji may run after the reply window has closed. */
   ignoreClosedWindow?: boolean;
 };
 
@@ -29,7 +32,7 @@ export type ReactionCallResult = {
 };
 
 /**
- * Add THINKING on the user's message.
+ * Add the receipt emoji on the user's message.
  * POST /open-apis/im/v1/messages/:message_id/reactions
  * https://open.feishu.cn/document/server-docs/im-v1/message-reaction/create
  */
@@ -104,7 +107,7 @@ async function callReaction(
           Authorization: `Bearer ${token.token}`,
           "Content-Type": "application/json; charset=utf-8",
         },
-        body: call.method === "POST" ? JSON.stringify({ reaction_type: { emoji_type: THINKING_EMOJI } }) : undefined,
+        body: call.method === "POST" ? JSON.stringify({ reaction_type: { emoji_type: RECEIPT_EMOJI_TYPE } }) : undefined,
       },
       deps.timeoutMs ?? 8_000
     );

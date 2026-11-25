@@ -20,7 +20,7 @@
 
 官方回复接口写明，下面三项开一项即可：`im:message`、`im:message:send_as_bot`、历史的 `im:message:send`。已有的 `im:message.p2p_msg:readonly` 和 `im:message.group_at_msg:readonly` 只够收消息，不够回复。最小新增是 **`im:message:send_as_bot`**。不要改开更宽的 `im:message`。本代理不代申请。
 
-思考中表情后来另要普通权限 **`im:message.reactions:write_only`**（发送、删除消息表情回复）。不要为此改开 `im:message`。没有这项权限时，加表情失败，正式回复仍发送。不需要新 Secret。
+回执表情 `Status_PrivateMessage` 另要普通权限 **`im:message.reactions:write_only`**（发送、删除消息表情回复）。不要为此改开 `im:message`。没有这项权限时，加表情失败，正式回复仍发送。不需要新 Secret。
 
 Aaron 在真正回信前要开通 `im:message:send_as_bot` 和 `im:message.reactions:write_only` 并发布版本。不要为此打开 `RELAY_FEISHU_EGRESS_LIVE`，也不要把 App Secret 贴出来。若 Worker 里还没有 `PILOT_FEISHU_APP_SECRET`，打开 egress 时会 fail-closed；那是原有 Secret 名，本次没有读取或重写。
 

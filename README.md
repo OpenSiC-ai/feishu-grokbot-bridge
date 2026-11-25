@@ -15,7 +15,7 @@ OpenSiC 飞书与既有 Grok Bot 的桥。本分支落地的是 Cloudflare Worke
 - 缺 Encrypt Key、Verification Token、真实 `cli_` App ID 或机器人 `ou_` open_id 时，该路由 **503 失败关闭**。健康检查用 `feishu_crypto_ingress.status` 说明这件事，`live_feishu_verified` 固定为 false。
 - 默认仍然是：`RELAY_DRY_RUN=true`，`RELAY_FEISHU_EGRESS_LIVE=false`，`RELAY_GROK_DISPATCH_LIVE=false`，`ENABLE_PILOT_SYNTHETIC_INGRESS=false`。
 
-真实派发和飞书出站还要有未过期的 `RELAY_LIVE_UNTIL_MS`。缺这个截止时间就不会发请求。出站打开时，Worker 不再发送「已收到，正在思考…」。它在用户刚发来的那条消息上加官方表情 `THINKING`，正式答案仍另发一条新消息，发出后再删掉这个表情。加表情失败（包括权限不足）不改回占位句，正式回复照常发送。派发给例程的 JSON 把 `relay_capability` 和 `correlation_id` 放在最前。`message.prior_turns` 只保留最近 12 轮、合计不超过 6000 字的原文；更早的轮次压成最多 400 字的 `message.earlier_summary`。表情回执需要普通权限 `im:message.reactions:write_only`，不需要新 Secret，也不要开通更宽的 `im:message`。发信仍用 `im:message:send_as_bot`。当前阶段材料在 [docs/STAGE_FEISHU_CHAT_ZH.md](docs/STAGE_FEISHU_CHAT_ZH.md)。多 Bot 的无 Secret 示例在 `connector/`，不代表第二套账号已经配上。
+真实派发和飞书出站还要有未过期的 `RELAY_LIVE_UNTIL_MS`。缺这个截止时间就不会发请求。出站打开时，Worker 不再发送「已收到，正在思考…」。它在用户刚发来的那条消息上加官方表情 `Status_PrivateMessage`（浅蓝色对话框里三个点），正式答案仍另发一条新消息，发出后再删掉这个表情。加表情失败（包括权限不足）不改回占位句，正式回复照常发送。派发给例程的 JSON 把 `relay_capability` 和 `correlation_id` 放在最前。`message.prior_turns` 只保留最近 12 轮、合计不超过 6000 字的原文；更早的轮次压成最多 400 字的 `message.earlier_summary`。表情回执需要普通权限 `im:message.reactions:write_only`，不需要新 Secret，也不要开通更宽的 `im:message`。发信仍用 `im:message:send_as_bot`。当前阶段材料在 [docs/STAGE_FEISHU_CHAT_ZH.md](docs/STAGE_FEISHU_CHAT_ZH.md)。多 Bot 的无 Secret 示例在 `connector/`，不代表第二套账号已经配上。
 
 ## 文档
 

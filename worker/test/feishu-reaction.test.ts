@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RelayConfig } from "../src/config";
-import { THINKING_EMOJI } from "../src/feishu/reaction";
+import { RECEIPT_EMOJI_TYPE } from "../src/feishu/reaction";
 import { RelayOrchestrator } from "../src/relay/orchestrator";
 import { MemoryRelayStore } from "../src/store/memory-store";
 import type { ParsedFeishuMessage } from "../src/types";
@@ -81,8 +81,8 @@ function replyPosts(calls: Call[]): Call[] {
   return calls.filter((call) => call.method === "POST" && call.url.includes("/reply"));
 }
 
-describe("thinking reaction", () => {
-  it("adds THINKING before dispatch returns and does not block on it", async () => {
+describe("receipt reaction", () => {
+  it("adds Status_PrivateMessage before dispatch returns and does not block on it", async () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -123,7 +123,7 @@ describe("thinking reaction", () => {
     expect(settled).toBe(true);
     const reaction = reactionPosts(calls)[0];
     expect(reaction?.url).toBe(`https://open.feishu.cn/open-apis/im/v1/messages/${INBOUND}/reactions`);
-    expect(JSON.parse(reaction!.body)).toEqual({ reaction_type: { emoji_type: THINKING_EMOJI } });
+    expect(JSON.parse(reaction!.body)).toEqual({ reaction_type: { emoji_type: RECEIPT_EMOJI_TYPE } });
     expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
     expect(replyPosts(calls)).toHaveLength(0);
   });

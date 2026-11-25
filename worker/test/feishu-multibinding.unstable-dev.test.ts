@@ -229,7 +229,7 @@ describe("worker entry isolates two feishu apps", () => {
       const tokens = feishuHits.filter((hit) => hit.url?.includes("tenant_access_token"));
       const replies = feishuHits.filter((hit) => hit.url?.includes("/reply"));
       const answers = replies.filter((hit) => hit.body.includes("reply-a") || hit.body.includes("reply-b"));
-      expect(feishuHits.some((hit) => hit.body.includes("THINKING"))).toBe(true);
+      expect(feishuHits.some((hit) => hit.body.includes("Status_PrivateMessage"))).toBe(true);
       expect(feishuHits.some((hit) => hit.body.includes("已收到，正在思考"))).toBe(false);
       expect(answers.map((hit) => JSON.parse(hit.body).content)).toEqual([
         JSON.stringify({ text: "reply-a" }),

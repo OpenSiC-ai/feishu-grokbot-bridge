@@ -1,4 +1,4 @@
--- THINKING reaction on the inbound Feishu message.
+-- Receipt reaction (Status_PrivateMessage) on the inbound Feishu message.
 -- This file is only the schema change. Do not apply it to production from this change.
 
 ALTER TABLE capabilities ADD COLUMN reaction_id TEXT;

@@ -65,6 +65,6 @@ message.text 为空时不要调用工具。工具返回失败，或结果不明�
 
 ## 表情回执
 
-不再发送「已收到，正在思考…」，也不编辑、不撤回任何占位句。出站打开后，Worker 用 `ctx.waitUntil` 在用户刚发来的那条消息上添加官方表情 `THINKING`（[添加消息表情回复](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/create)），不挡住飞书 3 秒回调。正式答案仍只调用 `feishu_send_reply`，Worker 再回复一条新消息。发送成功、发送失败，或已经确定不会再发时，删除这个表情（[删除消息表情回复](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/delete)）。加表情失败，包括飞书 `99991663` 权限不足，只记下不含令牌的原因，不退回占位句，派发和正式回复照常进行。同一条入站只发一次正式回复。dry-run 或出站关闭时不加表情，也没有真实 fetch。
+不再发送「已收到，正在思考…」，也不编辑、不撤回任何占位句。出站打开后，Worker 用 `ctx.waitUntil` 在用户刚发来的那条消息上添加官方表情 `Status_PrivateMessage`（浅蓝色对话框里三个点，见[表情列表](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message-reaction/emojis-introduce)和[添加消息表情回复](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/create)），不挡住飞书 3 秒回调。正式答案仍只调用 `feishu_send_reply`，Worker 再回复一条新消息。发送成功、发送失败，或已经确定不会再发时，删除这个表情（[删除消息表情回复](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/delete)）。加表情失败，包括飞书 `99991663` 权限不足，只记下不含令牌的原因，不退回占位句，派发和正式回复照常进行。同一条入站只发一次正式回复。dry-run 或出站关闭时不加表情，也没有真实 fetch。
 
 这个表情不是完成标记。需要的普通权限是「发送、删除消息表情回复」`im:message.reactions:write_only`。权限满足其一即可，但本项目不要开通更宽的 `im:message`。不需要新 Secret。发信仍用 `im:message:send_as_bot`。上线这一行为前要先执行仓库里的 `worker/migrations/0003_thinking_reaction.sql`，本次没有对生产 D1 执行。不要加 `im:message.group_msg`。

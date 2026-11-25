@@ -158,7 +158,7 @@ describe("feishu egress workerd simulation", () => {
       expect(grokJson.feishu.message_id).toBe(messageId);
       const early = seen.filter((hit) => hit.method === "POST" && hit.url?.includes("/reactions"));
       expect(early).toHaveLength(1);
-      expect(early[0]?.body).toContain("THINKING");
+      expect(early[0]?.body).toContain("Status_PrivateMessage");
       expect(early[0]?.body).not.toContain("已收到，正在思考");
 
       const client = await connectMcpClient(worker, BEARER, "egress-live");
@@ -201,7 +201,7 @@ describe("feishu egress workerd simulation", () => {
       expect(deletes).toHaveLength(1);
       expect(edits).toHaveLength(0);
       expect(reactions[0]?.url).toContain(`/im/v1/messages/${messageId}/reactions`);
-      expect(reactions[0]?.body).toContain("THINKING");
+      expect(reactions[0]?.body).toContain("Status_PrivateMessage");
       expect(replies[0]?.url).toContain(`/im/v1/messages/${messageId}/reply`);
       expect(replies[0]?.body).toContain("mock reply");
       expect(deletes[0]?.url).toContain(`/im/v1/messages/${messageId}/reactions/react_workerd_01`);
