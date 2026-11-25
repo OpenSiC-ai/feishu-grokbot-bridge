@@ -25,6 +25,8 @@ export type RelayContext = {
 };
 
 export type GrokWebhookDispatchBody = {
+  relay_capability: string;
+  correlation_id: string;
   relay_version: "0.1";
   event: "feishu.message";
   binding_id: string;
@@ -40,10 +42,10 @@ export type GrokWebhookDispatchBody = {
   };
   message: {
     text: string;
+    /** Short extract of turns dropped by the history budget. Absent when nothing was dropped. */
+    earlier_summary?: string;
     prior_turns?: string[];
   };
-  relay_capability: string;
-  correlation_id: string;
 };
 
 export type DispatchRecord = {

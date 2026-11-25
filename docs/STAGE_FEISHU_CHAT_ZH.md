@@ -9,7 +9,7 @@ Aaron 在 2026-11-22 23:53 把当前阶段收成这一句：在飞书里跟机�
 已验收过的 Worker 模块没有在这一轮修改。模块 SHA-256 仍是 `7e3a58859de2c5750a8712cf8b4650de0c46201729f399f3c954a5ffef827465`，990585 字节。它已经做了这些事：
 
 - 飞书单聊，以及群里 @ 到该机器人时，把原文交给既有蒋思橙的 webhook。群里没有 @ 不会派发。
-- `message.prior_turns` 只带同一 binding、同一群或单聊、同一线程根、同一发送人的更早轮次。
+- `message.prior_turns` 只带同一 binding、同一群或单聊、同一线程根、同一发送人的更早轮次。封包 JSON 把 `relay_capability` 和 `correlation_id` 放在最前。原文历史最多 12 轮、合计 6000 字；更早的轮次收成最多 400 字的 `message.earlier_summary`，不调用模型。
 - `feishu_send_reply` 只认 `relay_capability` 和 `text`。回复落到 capability 里的那条飞书消息，调用方不能另给 `chat_id`、`open_id` 或 `bot_id`。
 - 同一条入站和同一次 capability 会去重。飞书结果不明时不盲重试。
 - `RELAY_DRY_RUN=true`，或两个 live 开关关闭，或 `RELAY_LIVE_UNTIL_MS` 缺失、非法、已到点，都不会发真实请求。到点是「现在小于截止时间」才开，刚好相等算关。
@@ -35,9 +35,11 @@ Webhook 把 POST 正文和这条例程的 Instruction 交给拥有该例程的 B
 
 每次运行的输入是飞书中继发来的 JSON：
 - message.text 是用户这一轮的原话。
-- message.prior_turns 是这一条飞书会话里中继存下的更早轮次，形如 user:原文 或 assistant:上一句回复。没有这个字段，就是这条飞书会话的第一轮。
-- 这些 prior_turns 不是你在 Grok 客户端里的原生聊天记录。回答这一轮时只用 message.text 和这些 prior_turns，不要把别的飞书会话编进来，也不要声称你看到了原生历史。
-- relay_capability 是这一轮的回复凭证。
+- JSON 开头就是 relay_capability 和 correlation_id。不要等到正文末尾才找它们。
+- message.prior_turns 是这一条飞书会话里最近的原文轮次，形如 user:原文 或 assistant:上一句回复。没有这个字段，就是这条飞书会话的第一轮，或最近原文预算里没有轮次。
+- message.earlier_summary 只有在更早轮次放不进预算时才出现。那是被去掉轮次的短摘录，不是全文，也不是你的原生聊天记录。
+- 回答这一轮时用 message.text、earlier_summary 和 prior_turns。不要把别的飞书会话编进来，也不要声称你看到了原生历史。
+- relay_capability 是这一轮的回复凭证，就在 JSON 开头。
 
 你必须自己调用 MCP 工具 feishu_send_reply，参数只有：
 - relay_capability：原样使用 JSON 里的 relay_capability

@@ -1,5 +1,6 @@
 import type { BindingConfig, RelayConfig } from "../config";
 import { PLACEHOLDER_TEXT, sendFeishuTextReply } from "../feishu/reply";
+import { buildGrokDispatchBody } from "../grok/dispatch-body";
 import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
 import { feishuEgressLive, grokDispatchLive, wantsGrokDispatch } from "../lib/egress";
 import { liveWindowOpen } from "../lib/live-window";
@@ -11,7 +12,7 @@ import {
   outboundDedupKey,
 } from "../lib/id";
 import type { RelayStore } from "../store/relay-store";
-import type { GrokWebhookDispatchBody, ParsedFeishuMessage, RelayContext } from "../types";
+import type { ParsedFeishuMessage, RelayContext } from "../types";
 
 export type RelayOrchestratorDeps = {
   config: RelayConfig;
@@ -102,27 +103,21 @@ export class RelayOrchestrator {
       text: parsed.text,
     });
 
-    const body: GrokWebhookDispatchBody = {
-      relay_version: "0.1",
-      event: "feishu.message",
-      binding_id: binding.bindingId,
-      grok_bot_id: binding.grokBotId,
-      feishu: {
-        app_id: feishuAppId,
-        chat_id: parsed.chatId,
-        chat_kind: parsed.chatKind,
-        message_id: parsed.messageId,
-        sender_open_id: parsed.senderOpenId,
-        tenant_key: parsed.tenantKey,
-        mentioned_bot: parsed.mentionedBot,
-      },
-      message: {
-        text: parsed.text,
-        prior_turns: priorTurns.length ? priorTurns : undefined,
-      },
-      relay_capability: capabilityToken,
-      correlation_id: correlationId,
-    };
+    const body = buildGrokDispatchBody({
+      capabilityToken,
+      correlationId,
+      bindingId: binding.bindingId,
+      grokBotId: binding.grokBotId,
+      feishuAppId,
+      chatId: parsed.chatId,
+      chatKind: parsed.chatKind,
+      messageId: parsed.messageId,
+      senderOpenId: parsed.senderOpenId,
+      tenantKey: parsed.tenantKey,
+      mentionedBot: parsed.mentionedBot,
+      text: parsed.text,
+      priorTurns,
+    });
 
     const dispatch = await dispatchGrokRoutineWebhook(binding, body, {
       dispatchLive: grokDispatchLive(this.deps.config, this.nowMs()),
