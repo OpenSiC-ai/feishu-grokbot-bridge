@@ -20,7 +20,14 @@ function rowToContext(row: Record<string, unknown>): RelayContext {
     expiresAtMs: Number(row.expires_at_ms),
     mentionedBot: Boolean(row.mentioned_bot),
     replyCompleted: Boolean(row.reply_completed),
+    placeholderMessageId: row.placeholder_message_id ? String(row.placeholder_message_id) : undefined,
+    placeholderState: placeholderState(row.placeholder_state),
   };
+}
+
+function placeholderState(value: unknown): RelayContext["placeholderState"] {
+  if (value === "pending" || value === "sent" || value === "failed" || value === "uncertain") return value;
+  return "none";
 }
 
 export class D1RelayStore implements RelayStore {
@@ -58,6 +65,19 @@ export class D1RelayStore implements RelayStore {
         ctx.expiresAtMs,
         ctx.replyCompleted ? 1 : 0
       )
+      .run();
+  }
+
+  async setPlaceholder(
+    capabilityToken: string,
+    state: NonNullable<RelayContext["placeholderState"]>,
+    messageId?: string
+  ): Promise<void> {
+    await this.db
+      .prepare(
+        `UPDATE capabilities SET placeholder_state = ?, placeholder_message_id = ? WHERE capability_token = ?`
+      )
+      .bind(state, messageId ?? null, capabilityToken)
       .run();
   }
 

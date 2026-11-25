@@ -17,6 +17,18 @@ export class MemoryRelayStore implements RelayStore {
     this.capabilities.set(ctx.capabilityToken, ctx);
   }
 
+  async setPlaceholder(
+    capabilityToken: string,
+    state: NonNullable<RelayContext["placeholderState"]>,
+    messageId?: string
+  ): Promise<void> {
+    const ctx = this.capabilities.get(capabilityToken);
+    if (!ctx) return;
+    ctx.placeholderState = state;
+    ctx.placeholderMessageId = messageId;
+    this.capabilities.set(capabilityToken, ctx);
+  }
+
   async getContext(token: string, nowMs: number): Promise<RelayContext | undefined> {
     const ctx = this.capabilities.get(token);
     if (!ctx || ctx.expiresAtMs <= nowMs) {

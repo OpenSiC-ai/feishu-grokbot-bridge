@@ -18,10 +18,14 @@ import {
 import { RelayOrchestrator } from "./relay/orchestrator";
 import { D1RelayStore } from "./store/d1-store";
 
-function createOrchestrator(env: Env): RelayOrchestrator {
+function createOrchestrator(env: Env, ctx: ExecutionContext): RelayOrchestrator {
   const config = loadWorkerConfig(env);
   const store = new D1RelayStore(env.RELAY_DB);
-  return new RelayOrchestrator({ config, store });
+  return new RelayOrchestrator({
+    config,
+    store,
+    defer: (task) => ctx.waitUntil(task),
+  });
 }
 
 export default {
@@ -49,7 +53,7 @@ export default {
         request,
         bindingIdFromPath: feishuEvents[1] ?? "",
         config,
-        createOrchestrator: () => createOrchestrator(env),
+        createOrchestrator: () => createOrchestrator(env, ctx),
       });
     }
 
@@ -107,7 +111,7 @@ export default {
       if (scopeErr) return jsonResponse({ error: scopeErr }, 400);
 
       const binding = config.bindings[0]!;
-      const orchestrator = createOrchestrator(env);
+      const orchestrator = createOrchestrator(env, ctx);
       const result = await orchestrator.handleFeishuMessage(binding.feishuAppId, {
         messageId: body.message_id ?? defaults.messageId,
         chatId: body.chat_id ?? defaults.chatId,
@@ -143,7 +147,7 @@ export default {
       if (!authorizeBearer(request, config.mcpHttpBearer)) {
         return jsonResponse({ error: "unauthorized" }, 401);
       }
-      const orchestrator = createOrchestrator(env);
+      const orchestrator = createOrchestrator(env, ctx);
       const handler = createMcpHandler(() => buildMcpServer(orchestrator), {
         route: "/mcp",
         legacy: "stateless",

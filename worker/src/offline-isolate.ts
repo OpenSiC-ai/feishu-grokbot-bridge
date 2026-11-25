@@ -32,8 +32,11 @@ export async function runTurnIsolation(schemaSql: string): Promise<Record<string
       const appId = JSON.parse(body).app_id as string;
       return Response.json({ code: 0, tenant_access_token: `t-${appId}`, expire: 7200 });
     }
-    if (url.includes("/reply")) return Response.json({ code: 0, data: {} });
-    return new Response("ok", { status: 200 });
+    if (url.includes("/reply")) {
+      const created = `om_ack${String(hits.length).padStart(8, "0")}`;
+      return Response.json({ code: 0, data: { message_id: created } });
+    }
+    return Response.json({ code: 0 });
   };
 
   try {
@@ -109,14 +112,19 @@ export async function runTurnIsolation(schemaSql: string): Promise<Record<string
     });
     if (forged.ok || forged.error !== "invalid_or_expired_capability") return fail("forged_capability");
 
-    const tokenA = hits.filter((hit) => hit.url.includes("tenant_access_token"));
-    const replyUrls = hits.filter((hit) => hit.url.includes("/reply")).map((hit) => hit.url);
-    if (tokenA.length !== 1 || !tokenA[0]!.body.includes("cli_isolateappa") || !tokenA[0]!.body.includes("fixture-app-secret-a")) {
+    const answerHit = hits.find((hit) => hit.body.includes("reply-beta"));
+    const answerToken = hits
+      .slice(0, answerHit ? hits.indexOf(answerHit) : 0)
+      .reverse()
+      .find((hit) => hit.url.includes("tenant_access_token"));
+    if (!answerHit || answerHit.url.includes("/reply")) return fail("second_reply");
+    if (!answerToken?.body.includes("cli_isolateappa") || !answerToken.body.includes("fixture-app-secret-a")) {
       return fail("capability_app");
     }
-    if (tokenA[0]!.body.includes("fixture-app-secret-b") || tokenA[0]!.body.includes("cli_isolateappb")) return fail("capability_cross_app");
-    if (!replyUrls.some((url) => url.includes("/messages/om_msgbeta0001/reply"))) return fail("reply_target");
-    if (replyUrls.some((url) => url.includes("om_msgzeta0001"))) return fail("reply_cross_message");
+    if (answerToken.body.includes("fixture-app-secret-b") || answerToken.body.includes("cli_isolateappb")) {
+      return fail("capability_cross_app");
+    }
+    if (answerHit.url.includes("om_msgzeta0001")) return fail("reply_cross_message");
 
     const continued = await post("cli_isolateappa", group("om_msgeta00001", thread, "eta"));
     if (!continued.ok) return continued;

@@ -1,5 +1,5 @@
 import type { BindingConfig, RelayConfig } from "../config";
-import { sendFeishuTextReply } from "../feishu/reply";
+import { editFeishuTextMessage, PLACEHOLDER_TEXT, sendFeishuTextReply } from "../feishu/reply";
 import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
 import { feishuEgressLive, grokDispatchLive, wantsGrokDispatch } from "../lib/egress";
 import { liveWindowOpen } from "../lib/live-window";
@@ -18,6 +18,8 @@ export type RelayOrchestratorDeps = {
   store: RelayStore;
   now?: () => number;
   fetchImpl?: typeof fetch;
+  /** Keep work alive after the Feishu callback returns. Ingress must not await the ack send. */
+  defer?: (task: Promise<unknown>) => void;
 };
 
 export class RelayOrchestrator {
@@ -85,6 +87,9 @@ export class RelayOrchestrator {
       replyCompleted: false,
     };
     await this.deps.store.putContext(ctx);
+    const placeholder = this.issuePlaceholder(binding, ctx);
+    if (this.deps.defer) this.deps.defer(placeholder);
+    else await placeholder;
 
     const priorTurns = await this.deps.store.getTurns(
       binding.bindingId,
@@ -207,14 +212,43 @@ export class RelayOrchestrator {
     }
     if (claim === "in_flight") return { ok: false, error: "reply_in_flight" };
 
-    const send = await sendFeishuTextReply(binding, ctx, trimmed, {
-      egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
-      liveUntilMs: this.deps.config.liveUntilMs,
-      nowMs: () => this.nowMs(),
-      fetchImpl: this.deps.fetchImpl,
-    });
+    let placeholderId: string | undefined;
+    try {
+      placeholderId = await this.placeholderMessageId(ctx);
+    } catch (error) {
+      if (!(error instanceof PlaceholderBlocked)) throw error;
+      await this.deps.store.recordOutbound({
+        idempotencyKey: outKey,
+        capabilityToken: args.capabilityToken,
+        status: "edit_kept",
+        atMs: now,
+      });
+      return { ok: false, error: "feishu_placeholder_pending" };
+    }
+    const send = placeholderId
+      ? await editFeishuTextMessage(binding, placeholderId, trimmed, {
+          egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
+          liveUntilMs: this.deps.config.liveUntilMs,
+          nowMs: () => this.nowMs(),
+          fetchImpl: this.deps.fetchImpl,
+        })
+      : await sendFeishuTextReply(binding, ctx, trimmed, {
+          egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
+          liveUntilMs: this.deps.config.liveUntilMs,
+          nowMs: () => this.nowMs(),
+          fetchImpl: this.deps.fetchImpl,
+        });
 
     if (!send.ok) {
+      if (placeholderId) {
+        await this.deps.store.recordOutbound({
+          idempotencyKey: outKey,
+          capabilityToken: args.capabilityToken,
+          status: send.outcome === "unknown" ? "unknown" : "edit_kept",
+          atMs: now,
+        });
+        return { ok: false, error: publicReplyError(send.error) };
+      }
       await this.deps.store.recordOutbound({
         idempotencyKey: outKey,
         capabilityToken: args.capabilityToken,
@@ -239,7 +273,52 @@ export class RelayOrchestrator {
 
     return { ok: true, dryRun: send.dryRun, suppressed: send.suppressed };
   }
+
+  private async issuePlaceholder(binding: BindingConfig, ctx: RelayContext): Promise<void> {
+    try {
+      if (!feishuEgressLive(this.deps.config, this.nowMs())) {
+        await this.deps.store.setPlaceholder(ctx.capabilityToken, "none");
+        return;
+      }
+      await this.deps.store.setPlaceholder(ctx.capabilityToken, "pending");
+      const sent = await sendFeishuTextReply(binding, ctx, PLACEHOLDER_TEXT, {
+        egressLive: true,
+        liveUntilMs: this.deps.config.liveUntilMs,
+        nowMs: () => this.nowMs(),
+        fetchImpl: this.deps.fetchImpl,
+      });
+      if (sent.ok && sent.feishuMessageId) {
+        await this.deps.store.setPlaceholder(ctx.capabilityToken, "sent", sent.feishuMessageId);
+        return;
+      }
+      await this.deps.store.setPlaceholder(
+        ctx.capabilityToken,
+        sent.outcome === "unknown" ? "uncertain" : "failed"
+      );
+    } catch {
+      // A missing column or store error must not fail the Feishu callback.
+    }
+  }
+
+  private async placeholderMessageId(ctx: RelayContext): Promise<string | undefined> {
+    if (!feishuEgressLive(this.deps.config, this.nowMs())) return undefined;
+    const deadline = Date.now() + PLACEHOLDER_WAIT_MS;
+    let current = await this.deps.store.getContext(ctx.capabilityToken, this.nowMs());
+    while (current && Date.now() < deadline) {
+      if (current.placeholderState === "sent" && current.placeholderMessageId) return current.placeholderMessageId;
+      if (current.placeholderState === "failed") return undefined;
+      if (current.placeholderState === "uncertain") {
+        throw new PlaceholderBlocked();
+      }
+      if (current.placeholderState !== "pending") return undefined;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      current = await this.deps.store.getContext(ctx.capabilityToken, this.nowMs());
+    }
+    throw new PlaceholderBlocked();
+  }
 }
+
+class PlaceholderBlocked extends Error {}
 
 const PUBLIC_REPLY_ERRORS = new Set([
   "feishu_egress_not_configured",
@@ -251,7 +330,13 @@ const PUBLIC_REPLY_ERRORS = new Set([
   "live_window_closed",
   "empty_text",
   "text_too_long",
+  "feishu_edit_expired",
+  "feishu_edit_rejected",
+  "feishu_edit_unknown",
+  "feishu_placeholder_pending",
 ]);
+
+const PLACEHOLDER_WAIT_MS = 8_000;
 
 function publicReplyError(error: string | undefined): string {
   if (error && PUBLIC_REPLY_ERRORS.has(error)) return error;

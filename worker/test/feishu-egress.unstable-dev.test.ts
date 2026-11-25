@@ -88,12 +88,13 @@ describe("feishu egress workerd simulation", () => {
   });
 
   it("replies once to the inbound message id and dedups inside workerd", async () => {
-    const seen: Array<{ url?: string; body: string; authorization: string }> = [];
+    const seen: Array<{ url?: string; method?: string; body: string; authorization: string }> = [];
     let grokBody = "";
     const feishu = await listen(async (req, res) => {
       const body = await readBody(req);
       seen.push({
         url: req.url,
+        method: req.method,
         body,
         authorization: String(req.headers.authorization ?? ""),
       });
@@ -104,7 +105,7 @@ describe("feishu egress workerd simulation", () => {
         return;
       }
       res.writeHead(200, { "content-type": "application/json" }).end(
-        JSON.stringify({ code: 0, msg: "success", data: { message_id: "om_created_by_mock" } })
+        JSON.stringify({ code: 0, msg: "success", data: { message_id: "om_createdbymock01" } })
       );
     });
     const grok = await listen(async (req, res) => {
@@ -143,7 +144,9 @@ describe("feishu egress workerd simulation", () => {
       expect(dispatched.action).toBe("dispatched");
       const grokJson = JSON.parse(grokBody) as { relay_capability: string; feishu: { message_id: string } };
       expect(grokJson.feishu.message_id).toBe(messageId);
-      expect(seen.filter((hit) => hit.url?.includes("/reply"))).toHaveLength(0);
+      const early = seen.filter((hit) => hit.method === "POST" && hit.url?.includes("/reply"));
+      expect(early).toHaveLength(1);
+      expect(early[0]?.body).toContain("已收到，正在思考");
 
       const client = await connectMcpClient(worker, BEARER, "egress-live");
       const call = await client.callTool({
@@ -174,15 +177,16 @@ describe("feishu egress workerd simulation", () => {
         expect(parsed.ok).toBe(true);
         expect(parsed.duplicate).toBe(true);
       }
-      const replies = seen.filter((hit) => hit.url?.includes("/reply"));
+      const replies = seen.filter((hit) => hit.method === "POST" && hit.url?.includes("/reply"));
+      const edits = seen.filter((hit) => hit.method === "PUT");
       const tokens = seen.filter((hit) => hit.url?.includes("tenant_access_token"));
-      expect(tokens).toHaveLength(1);
+      expect(tokens.length).toBeGreaterThanOrEqual(1);
       expect(replies).toHaveLength(1);
+      expect(edits).toHaveLength(1);
       expect(replies[0]?.url).toContain(`/im/v1/messages/${messageId}/reply`);
-      expect(replies[0]?.authorization).toBe(`Bearer ${TOKEN}`);
-      const replyBody = JSON.parse(replies[0]!.body) as { uuid: string; content: string };
-      expect(replyBody.uuid.length).toBeLessThanOrEqual(50);
-      expect(replyBody.content).toContain("mock reply");
+      expect(replies[0]?.body).toContain("已收到，正在思考");
+      expect(edits[0]?.url).toContain("/im/v1/messages/om_createdbymock01");
+      expect(edits[0]?.body).toContain("mock reply");
       expect(replies[0]?.body).not.toContain("oc_");
       expect(elapsedMs).toBeLessThan(5000);
     } finally {

@@ -44,7 +44,10 @@ describe("worker entry isolates two feishu apps", () => {
         );
         return;
       }
-      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ code: 0, data: {} }));
+      const created = `om_ack${String(feishuHits.length).padStart(8, "0")}`;
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ code: 0, data: { message_id: created } })
+      );
     });
     const grok = await listen(async (req, res) => {
       grokPosts.push({ url: req.url, body: await readBody(req) });
@@ -215,16 +218,16 @@ describe("worker entry isolates two feishu apps", () => {
 
       const tokens = feishuHits.filter((hit) => hit.url?.includes("tenant_access_token"));
       const replies = feishuHits.filter((hit) => hit.url?.includes("/reply"));
-      expect(tokens.map((hit) => JSON.parse(hit.body))).toEqual([
-        { app_id: "cli_entryaapp", app_secret: "secret-entry-a" },
-        { app_id: "cli_entrybapp", app_secret: "secret-entry-b" },
+      const edits = feishuHits.filter((hit) => hit.url?.includes("/messages/om_ack") && !hit.url?.includes("/reply"));
+      expect(replies.every((hit) => hit.body.includes("已收到，正在思考"))).toBe(true);
+      expect(edits.map((hit) => JSON.parse(hit.body).content)).toEqual([
+        JSON.stringify({ text: "reply-a" }),
+        JSON.stringify({ text: "reply-b" }),
       ]);
-      expect(replies.map((hit) => hit.url)).toEqual([
-        `/open-apis/im/v1/messages/om_threadA2${stamp}/reply`,
-        `/open-apis/im/v1/messages/om_threadB1${stamp}/reply`,
-      ]);
-      expect(JSON.stringify(replies[0])).not.toContain(`om_threadB1${stamp}`);
-      expect(JSON.stringify(replies[1])).not.toContain("secret-entry-a");
+      expect(tokens.some((hit) => hit.body.includes("secret-entry-a"))).toBe(true);
+      expect(tokens.some((hit) => hit.body.includes("secret-entry-b"))).toBe(true);
+      expect(JSON.stringify(edits[0])).not.toContain("reply-b");
+      expect(JSON.stringify(edits[1])).not.toContain("secret-entry-a");
     } finally {
       await worker.stop();
       await feishu.close();

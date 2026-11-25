@@ -18,6 +18,10 @@ export type RelayContext = {
   expiresAtMs: number;
   mentionedBot: boolean;
   replyCompleted?: boolean;
+  /** Feishu message created by the ack reply. Absent until that reply succeeds. */
+  placeholderMessageId?: string;
+  /** none: not attempted. pending: ack in flight. sent: editable message exists. failed: no ack message. uncertain: ack may have been delivered. */
+  placeholderState?: "none" | "pending" | "sent" | "failed" | "uncertain";
 };
 
 export type GrokWebhookDispatchBody = {
@@ -52,7 +56,7 @@ export type DispatchRecord = {
 export type OutboundSendRecord = {
   idempotencyKey: string;
   capabilityToken: string;
-  status: "pending" | "sent" | "duplicate" | "dry_run" | "failed" | "unknown";
+  status: "pending" | "sent" | "duplicate" | "dry_run" | "failed" | "unknown" | "edit_kept";
   atMs: number;
 };
 

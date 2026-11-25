@@ -4,6 +4,11 @@ export type OutboundClaim = "claimed" | "duplicate" | "in_flight" | "capability_
 
 export interface RelayStore {
   putContext(ctx: RelayContext): Promise<void>;
+  setPlaceholder(
+    capabilityToken: string,
+    state: NonNullable<RelayContext["placeholderState"]>,
+    messageId?: string
+  ): Promise<void>;
   getContext(token: string, nowMs: number): Promise<RelayContext | undefined>;
   getContextByCorrelation(correlationId: string, nowMs: number): Promise<RelayContext | undefined>;
   deleteContext(token: string): Promise<void>;

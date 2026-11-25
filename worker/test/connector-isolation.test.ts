@@ -80,7 +80,8 @@ describe("multi-binding isolation", () => {
     );
     expect(first.action).toBe("dispatched");
     expect(otherBot.action).toBe("dispatched");
-    const bodies = calls.map((line) => JSON.parse(line.slice(line.indexOf("{"))) as {
+    const grokCalls = calls.filter((line) => line.includes("https://grok.example/"));
+    const bodies = grokCalls.map((line) => JSON.parse(line.slice(line.indexOf("{"))) as {
       binding_id: string;
       grok_bot_id: string;
       message: { text: string; prior_turns?: string[] };
@@ -91,8 +92,8 @@ describe("multi-binding isolation", () => {
     expect(bodies[1]?.message.prior_turns ?? []).not.toContain("user:in-a");
     expect(bodies[2]?.message.prior_turns ?? []).not.toContain("user:in-a");
     expect(bodies[3]?.message.prior_turns ?? []).not.toContain("user:in-a");
-    expect(calls[0]).toContain("https://grok.example/bot-a");
-    expect(calls[3]).toContain("https://grok.example/bot-b");
+    expect(grokCalls[0]).toContain("https://grok.example/bot-a");
+    expect(grokCalls[3]).toContain("https://grok.example/bot-b");
     expect(JSON.stringify(bodies)).not.toContain("xai");
   });
 
@@ -118,7 +119,7 @@ describe("multi-binding isolation", () => {
       if (url.includes("tenant_access_token")) {
         return Response.json({ code: 0, tenant_access_token: "t-a" });
       }
-      return Response.json({ code: 0, data: { message_id: "om_out" } });
+      return Response.json({ code: 0, data: { message_id: "om_outplaceholder" } });
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: config(), store, fetchImpl, now: () => 5_000 });
@@ -133,6 +134,7 @@ describe("multi-binding isolation", () => {
     expect(urls.filter((url) => url.includes("/reply"))).toEqual([
       `https://open.feishu.cn/open-apis/im/v1/messages/${msg.messageId}/reply`,
     ]);
+    expect(urls.filter((url) => url.endsWith("/messages/om_outplaceholder"))).toHaveLength(1);
     const tokenBody = String(fetchImpl.mock.calls.find((call) => String(call[0]).includes("tenant_access_token"))?.[1]?.body);
     expect(tokenBody).toContain(botA.feishuAppId);
     expect(tokenBody).not.toContain(botB.feishuAppId);
@@ -163,7 +165,7 @@ describe("multi-binding isolation", () => {
       orch.handleFeishuMessage(botA.feishuAppId, msg),
     ]);
     expect([left.action, right.action].sort()).toEqual(["dispatched", "duplicate"]);
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls.filter((call) => String(call[0]).includes("grok.example"))).toHaveLength(1);
     const token = left.relayCapability ?? right.relayCapability!;
     now = 10_000;
     const expired = await orch.completeFeishuReply({ capabilityToken: token, text: "late" });
