@@ -34,9 +34,12 @@ feishu:
     enable:
       - im:message.p2p_msg:readonly
       - im:message.group_at_msg:readonly
+    enable_for_live_reply:
+      - im:message:send_as_bot
+      - im:message.reactions:write_only
     do_not_enable:
       - im:message.group_msg
-      - im:message:send_as_bot
+      - im:message
 
 relay:
   # 与 worker/wrangler.toml 的默认值一致。单独开窗之前不要改。

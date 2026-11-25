@@ -63,8 +63,8 @@ message.text 为空时不要调用工具。工具返回失败，或结果不明�
 
 不做的事：不新增 Bot、账号、日志；不读生产 Secret；不联系蒋思橙；不在这一轮部署或发送。
 
-## 占位回复
+## 表情回执
 
-出站打开后，Worker 在把消息交给例程之前，用 `ctx.waitUntil` 异步回复「已收到，正在思考…」，不挡住飞书 3 秒回调。正式答案仍只调用 `feishu_send_reply`，Worker 再回复一条新消息，占位句留下。不编辑、不撤回，也不使用加急。飞书编辑接口不能让改写后的内容再推一次通知，所以不再改写占位。占位发出成功、确认失败或等待超时之后才发正式回复；超时或占位失败仍然发送答案。同一条入站只发一次正式回复。dry-run 或出站关闭时不发占位，也没有真实 fetch。
+不再发送「已收到，正在思考…」，也不编辑、不撤回任何占位句。出站打开后，Worker 用 `ctx.waitUntil` 在用户刚发来的那条消息上添加官方表情 `THINKING`（[添加消息表情回复](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/create)），不挡住飞书 3 秒回调。正式答案仍只调用 `feishu_send_reply`，Worker 再回复一条新消息。发送成功、发送失败，或已经确定不会再发时，删除这个表情（[删除消息表情回复](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/delete)）。加表情失败，包括飞书 `99991663` 权限不足，只记下不含令牌的原因，不退回占位句，派发和正式回复照常进行。同一条入站只发一次正式回复。dry-run 或出站关闭时不加表情，也没有真实 fetch。
 
-现网还是「只在答案就绪后新发一条」，没有占位。上线这一行为前要先执行 `worker/migrations/0002_placeholder_message.sql`，再部署包含该逻辑的模块，并且出站开关仍按上面的一次授权打开。不新增权限，不加 `im:message.group_msg`。
+这个表情不是完成标记。需要的普通权限是「发送、删除消息表情回复」`im:message.reactions:write_only`。权限满足其一即可，但本项目不要开通更宽的 `im:message`。不需要新 Secret。发信仍用 `im:message:send_as_bot`。上线这一行为前要先执行仓库里的 `worker/migrations/0003_thinking_reaction.sql`，本次没有对生产 D1 执行。不要加 `im:message.group_msg`。

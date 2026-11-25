@@ -44,6 +44,16 @@ describe("worker entry isolates two feishu apps", () => {
         );
         return;
       }
+      if (req.method === "DELETE") {
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ code: 0, data: {} }));
+        return;
+      }
+      if (req.url?.includes("/reactions")) {
+        res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({ code: 0, data: { reaction_id: `react${String(feishuHits.length).padStart(8, "0")}` } })
+        );
+        return;
+      }
       const created = `om_ack${String(feishuHits.length).padStart(8, "0")}`;
       res.writeHead(200, { "content-type": "application/json" }).end(
         JSON.stringify({ code: 0, data: { message_id: created } })
@@ -219,7 +229,8 @@ describe("worker entry isolates two feishu apps", () => {
       const tokens = feishuHits.filter((hit) => hit.url?.includes("tenant_access_token"));
       const replies = feishuHits.filter((hit) => hit.url?.includes("/reply"));
       const answers = replies.filter((hit) => hit.body.includes("reply-a") || hit.body.includes("reply-b"));
-      expect(replies.some((hit) => hit.body.includes("已收到，正在思考"))).toBe(true);
+      expect(feishuHits.some((hit) => hit.body.includes("THINKING"))).toBe(true);
+      expect(feishuHits.some((hit) => hit.body.includes("已收到，正在思考"))).toBe(false);
       expect(answers.map((hit) => JSON.parse(hit.body).content)).toEqual([
         JSON.stringify({ text: "reply-a" }),
         JSON.stringify({ text: "reply-b" }),

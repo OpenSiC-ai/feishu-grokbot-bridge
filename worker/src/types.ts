@@ -18,10 +18,18 @@ export type RelayContext = {
   expiresAtMs: number;
   mentionedBot: boolean;
   replyCompleted?: boolean;
-  /** Feishu message created by the ack reply. Absent until that reply succeeds. */
-  placeholderMessageId?: string;
-  /** none: not attempted. pending: ack in flight. sent: editable message exists. failed: no ack message. uncertain: ack may have been delivered. */
-  placeholderState?: "none" | "pending" | "sent" | "failed" | "uncertain";
+  /** Feishu reaction_id for THINKING on the inbound message. */
+  reactionId?: string;
+  /** Inbound message the reaction was added to. */
+  reactionMessageId?: string;
+  /**
+   * none: not attempted. pending: add in flight. added: reaction_id stored.
+   * failed: add did not stick. uncertain: add may have landed without an id.
+   * cleared: reaction removed after the reply finished or was abandoned.
+   */
+  reactionState?: "none" | "pending" | "added" | "failed" | "uncertain" | "cleared";
+  /** Short public reason. Never a token. */
+  reactionError?: string;
 };
 
 export type GrokWebhookDispatchBody = {

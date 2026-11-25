@@ -17,15 +17,21 @@ export class MemoryRelayStore implements RelayStore {
     this.capabilities.set(ctx.capabilityToken, ctx);
   }
 
-  async setPlaceholder(
+  async setReaction(
     capabilityToken: string,
-    state: NonNullable<RelayContext["placeholderState"]>,
-    messageId?: string
+    state: NonNullable<RelayContext["reactionState"]>,
+    details?: { reactionId?: string; messageId?: string; error?: string }
   ): Promise<void> {
     const ctx = this.capabilities.get(capabilityToken);
     if (!ctx) return;
-    ctx.placeholderState = state;
-    ctx.placeholderMessageId = messageId;
+    ctx.reactionState = state;
+    if (details) {
+      ctx.reactionId = details.reactionId;
+      ctx.reactionMessageId = details.messageId;
+      ctx.reactionError = details.error;
+    } else if (state === "cleared") {
+      ctx.reactionError = undefined;
+    }
     this.capabilities.set(capabilityToken, ctx);
   }
 

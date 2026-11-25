@@ -1,0 +1,247 @@
+import { describe, expect, it, vi } from "vitest";
+import type { RelayConfig } from "../src/config";
+import { THINKING_EMOJI } from "../src/feishu/reaction";
+import { RelayOrchestrator } from "../src/relay/orchestrator";
+import { MemoryRelayStore } from "../src/store/memory-store";
+import type { ParsedFeishuMessage } from "../src/types";
+
+const APP = "cli_vitestnotarealapp";
+const SECRET = "vitest-app-secret-value";
+const TOKEN = "t-vitest-token";
+const INBOUND = "om_inboundmessage01";
+const REACTION = "react_thinking_01";
+const PLACEHOLDER = "已收到，正在思考";
+
+function config(egress = true): RelayConfig {
+  return {
+    masterDryRun: !egress,
+    grokDispatchLive: true,
+    feishuEgressLive: egress,
+    mcpHttpBearer: "test-mcp-bearer-secret-32chars",
+    enablePilotSyntheticIngress: false,
+    capabilityTtlMs: 60_000,
+    dedupTtlMs: 86_400_000,
+    liveUntilMs: 4_102_444_800_000,
+    bindings: [
+      {
+        bindingId: "pilot-jiang-sicheng",
+        feishuAppId: APP,
+        feishuAppSecret: SECRET,
+        feishuDomain: "https://open.feishu.cn",
+        grokWebhookUrl: "https://grok.example/routine",
+        grokWebhookBearer: "whsec_vitest_only",
+      },
+    ],
+  };
+}
+
+function message(): ParsedFeishuMessage {
+  return {
+    messageId: INBOUND,
+    chatId: "oc_should_not_leak",
+    chatKind: "p2p",
+    senderOpenId: "ou_should_not_leak",
+    text: "今天的进度",
+    mentionedBot: false,
+  };
+}
+
+type Call = { url: string; method: string; body: string; authorization: string };
+
+function installFetch(options?: { reactionCode?: number; replyCode?: number; grokStatus?: number }) {
+  const calls: Call[] = [];
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    const body = String(init?.body ?? "");
+    const authorization = new Headers(init?.headers).get("authorization") ?? "";
+    calls.push({ url, method, body, authorization });
+    if (url.includes("grok.example")) return new Response("ok", { status: options?.grokStatus ?? 200 });
+    if (url.includes("tenant_access_token")) {
+      return Response.json({ code: 0, tenant_access_token: TOKEN, expire: 7200 });
+    }
+    if (url.includes("/reactions")) {
+      if (method === "DELETE") return Response.json({ code: 0, msg: "success", data: {} });
+      const code = options?.reactionCode ?? 0;
+      if (code !== 0) return Response.json({ code, msg: "no permission" });
+      return Response.json({ code: 0, msg: "success", data: { reaction_id: REACTION } });
+    }
+    const replyCode = options?.replyCode ?? 0;
+    if (replyCode !== 0) return Response.json({ code: replyCode, msg: "reply failed" });
+    return Response.json({ code: 0, data: { message_id: "om_answermessage1" } });
+  });
+  return { calls, fetchImpl };
+}
+
+function reactionPosts(calls: Call[]): Call[] {
+  return calls.filter((call) => call.method === "POST" && call.url.includes("/reactions") && !call.url.includes("/reactions/"));
+}
+
+function replyPosts(calls: Call[]): Call[] {
+  return calls.filter((call) => call.method === "POST" && call.url.includes("/reply"));
+}
+
+describe("thinking reaction", () => {
+  it("adds THINKING before dispatch returns and does not block on it", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls: Call[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = String(init?.body ?? "");
+      calls.push({ url, method, body, authorization: "" });
+      if (url.includes("/reactions")) await gate;
+      if (url.includes("grok.example")) return new Response("ok", { status: 200 });
+      if (url.includes("tenant_access_token")) {
+        return Response.json({ code: 0, tenant_access_token: TOKEN, expire: 7200 });
+      }
+      return Response.json({ code: 0, data: { reaction_id: REACTION } });
+    });
+    const tasks: Promise<unknown>[] = [];
+    let settled = false;
+    const orch = new RelayOrchestrator({
+      config: config(),
+      store: new MemoryRelayStore(),
+      fetchImpl,
+      now: () => 5_000,
+      defer: (task) => {
+        tasks.push(task.then(() => {
+          settled = true;
+        }));
+      },
+    });
+    const started = Date.now();
+    const result = await orch.handleFeishuMessage(APP, message());
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(result.action).toBe("dispatched");
+    expect(settled).toBe(false);
+    release();
+    await Promise.all(tasks);
+    expect(settled).toBe(true);
+    const reaction = reactionPosts(calls)[0];
+    expect(reaction?.url).toBe(`https://open.feishu.cn/open-apis/im/v1/messages/${INBOUND}/reactions`);
+    expect(JSON.parse(reaction!.body)).toEqual({ reaction_type: { emoji_type: THINKING_EMOJI } });
+    expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
+    expect(replyPosts(calls)).toHaveLength(0);
+  });
+
+  it("deletes the reaction after one new reply and does not send the reply twice", async () => {
+    const { calls, fetchImpl } = installFetch();
+    const store = new MemoryRelayStore();
+    await store.appendTurn("pilot-jiang-sicheng", "oc_should_not_leak", "ou_should_not_leak", undefined, {
+      role: "user",
+      text: "上一句",
+    });
+    const orch = new RelayOrchestrator({ config: config(), store, fetchImpl, now: () => 5_000 });
+    const inbound = await orch.handleFeishuMessage(APP, message());
+    const saved = await store.getContext(inbound.relayCapability!, 5_000);
+    expect(saved?.reactionState).toBe("added");
+    expect(saved?.reactionId).toBe(REACTION);
+    expect(saved?.reactionMessageId).toBe(INBOUND);
+    const raw = calls.find((call) => call.url.includes("grok.example"))?.body ?? "";
+    expect(raw.indexOf(`"relay_capability":"${inbound.relayCapability}"`)).toBeLessThan(raw.indexOf('"prior_turns"'));
+    expect(raw.indexOf(`"correlation_id":"${inbound.correlationId}"`)).toBeLessThan(raw.indexOf('"prior_turns"'));
+    const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
+    expect(answer.ok).toBe(true);
+    expect(replyPosts(calls)).toHaveLength(1);
+    expect(JSON.parse(JSON.parse(replyPosts(calls)[0]!.body).content)).toEqual({ text: "正式答案" });
+    const deleted = calls.filter((call) => call.method === "DELETE");
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0]?.url).toBe(
+      `https://open.feishu.cn/open-apis/im/v1/messages/${INBOUND}/reactions/${REACTION}`
+    );
+    expect(calls.filter((call) => call.method === "PUT")).toHaveLength(0);
+    expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
+    const cleared = await store.getContext(inbound.relayCapability!, 5_000);
+    expect(cleared?.reactionState).toBe("cleared");
+    const again = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "再试一次" });
+    expect(again.duplicate).toBe(true);
+    expect(replyPosts(calls)).toHaveLength(1);
+  });
+
+  it("still sends the answer when adding the reaction is denied", async () => {
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((line?: unknown) => {
+      logs.push(String(line));
+    });
+    const { calls, fetchImpl } = installFetch({ reactionCode: 99991663 });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: config(), store, fetchImpl, now: () => 5_000 });
+    const inbound = await orch.handleFeishuMessage(APP, message());
+    expect(inbound.action).toBe("dispatched");
+    const saved = await store.getContext(inbound.relayCapability!, 5_000);
+    expect(saved?.reactionState).toBe("failed");
+    expect(saved?.reactionError).toBe("permission_denied");
+    const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
+    expect(answer.ok).toBe(true);
+    expect(replyPosts(calls)).toHaveLength(1);
+    expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(0);
+    expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
+    expect(logs.join("\n")).toContain("permission_denied");
+    expect(logs.join("\n")).toContain("99991663");
+    expect(logs.join("\n")).not.toContain(TOKEN);
+    expect(logs.join("\n")).not.toContain(SECRET);
+    spy.mockRestore();
+  });
+
+  it("removes the reaction when the formal reply fails", async () => {
+    const { calls, fetchImpl } = installFetch({ replyCode: 230001 });
+    const orch = new RelayOrchestrator({ config: config(), store: new MemoryRelayStore(), fetchImpl, now: () => 5_000 });
+    const inbound = await orch.handleFeishuMessage(APP, message());
+    const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
+    expect(answer.ok).toBe(false);
+    expect(replyPosts(calls)).toHaveLength(1);
+    expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(1);
+    expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
+  });
+
+  it("removes the reaction when dispatch fails and no reply will be sent", async () => {
+    const { calls, fetchImpl } = installFetch({ grokStatus: 500 });
+    const orch = new RelayOrchestrator({ config: config(), store: new MemoryRelayStore(), fetchImpl, now: () => 5_000 });
+    const inbound = await orch.handleFeishuMessage(APP, message());
+    expect(inbound.action).toBe("failed");
+    expect(replyPosts(calls)).toHaveLength(0);
+    expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(1);
+    expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
+  });
+
+  it("removes the reaction when the live window closes before the reply", async () => {
+    const { calls, fetchImpl } = installFetch();
+    let now = 5_000;
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({
+      config: { ...config(), liveUntilMs: 10_000 },
+      store,
+      fetchImpl,
+      now: () => now,
+    });
+    const inbound = await orch.handleFeishuMessage(APP, message());
+    expect(inbound.action).toBe("dispatched");
+    now = 10_000;
+    const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
+    expect(answer.error).toBe("live_window_closed");
+    expect(replyPosts(calls)).toHaveLength(0);
+    expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(1);
+    expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
+  });
+
+  it("makes no feishu fetch when egress is off", async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("grok.example")) return new Response("ok", { status: 200 });
+      throw new Error("feishu fetch");
+    });
+    const orch = new RelayOrchestrator({
+      config: config(false),
+      store: new MemoryRelayStore(),
+      fetchImpl,
+      now: () => 5_000,
+    });
+    const inbound = await orch.handleFeishuMessage(APP, message());
+    const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
+    expect(answer).toMatchObject({ ok: true, dryRun: true });
+    expect(fetchImpl.mock.calls.every((call) => String(call[0]).includes("grok.example"))).toBe(true);
+  });
+});

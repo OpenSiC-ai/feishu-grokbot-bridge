@@ -1,9 +1,11 @@
 import type { BindingConfig, RelayConfig } from "../config";
-import { PLACEHOLDER_TEXT, sendFeishuTextReply } from "../feishu/reply";
+import { addThinkingReaction, deleteMessageReaction } from "../feishu/reaction";
+import { sendFeishuTextReply } from "../feishu/reply";
 import { buildGrokDispatchBody } from "../grok/dispatch-body";
 import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
-import { feishuEgressLive, grokDispatchLive, wantsGrokDispatch } from "../lib/egress";
+import { feishuEgressLive, grokDispatchLive, wantsFeishuEgress, wantsGrokDispatch } from "../lib/egress";
 import { liveWindowOpen } from "../lib/live-window";
+import { safeJsonForLog } from "../lib/redact";
 import {
   dispatchDedupKey,
   inboundDedupKey,
@@ -19,7 +21,7 @@ export type RelayOrchestratorDeps = {
   store: RelayStore;
   now?: () => number;
   fetchImpl?: typeof fetch;
-  /** Keep work alive after the Feishu callback returns. Ingress must not await the ack send. */
+  /** Keep work alive after the Feishu callback returns. Ingress must not await the reaction. */
   defer?: (task: Promise<unknown>) => void;
 };
 
@@ -88,9 +90,13 @@ export class RelayOrchestrator {
       replyCompleted: false,
     };
     await this.deps.store.putContext(ctx);
-    const placeholder = this.issuePlaceholder(binding, ctx);
-    if (this.deps.defer) this.deps.defer(placeholder);
-    else await placeholder;
+    const egressLive = feishuEgressLive(this.deps.config, this.nowMs());
+    await this.rememberReaction(capabilityToken, egressLive ? "pending" : "none");
+    if (egressLive) {
+      const reaction = this.postInboundReaction(binding, ctx);
+      if (this.deps.defer) this.deps.defer(reaction);
+      else await reaction;
+    }
 
     const priorTurns = await this.deps.store.getTurns(
       binding.bindingId,
@@ -134,6 +140,7 @@ export class RelayOrchestrator {
     });
 
     if (!dispatch.ok) {
+      await this.clearThinkingReaction(binding, capabilityToken);
       await this.deps.store.deleteContext(capabilityToken);
       await this.deps.store.popLastTurn(binding.bindingId, parsed.chatId, parsed.senderOpenId, parsed.rootId, "user");
       await this.deps.store.releaseInboundDedup(inKey);
@@ -178,10 +185,12 @@ export class RelayOrchestrator {
       this.deps.config.feishuEgressLive &&
       !liveWindowOpen(this.deps.config.liveUntilMs, this.nowMs())
     ) {
+      await this.clearThinkingReaction(binding, args.capabilityToken);
       return { ok: false, error: "live_window_closed" };
     }
 
     if (ctx.replyCompleted) {
+      await this.clearThinkingReaction(binding, args.capabilityToken);
       return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
     }
 
@@ -193,21 +202,25 @@ export class RelayOrchestrator {
       atMs: now,
     });
     if (claim === "capability_consumed") {
+      await this.clearThinkingReaction(binding, args.capabilityToken);
       return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
     }
     if (claim === "unknown_outcome") {
+      await this.clearThinkingReaction(binding, args.capabilityToken);
       return { ok: false, duplicate: true, error: "feishu_reply_unknown" };
     }
     if (claim === "duplicate") {
       const prior = await this.deps.store.getOutbound(outKey);
       if (prior?.status === "unknown") {
+        await this.clearThinkingReaction(binding, args.capabilityToken);
         return { ok: false, duplicate: true, error: "feishu_reply_unknown" };
       }
+      await this.clearThinkingReaction(binding, args.capabilityToken);
       return { ok: true, duplicate: true, dryRun: prior?.status === "dry_run" };
     }
     if (claim === "in_flight") return { ok: false, error: "reply_in_flight" };
 
-    await this.waitForPlaceholder(ctx);
+    await this.waitForReaction(args.capabilityToken);
     const send = await sendFeishuTextReply(binding, ctx, trimmed, {
       egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
       liveUntilMs: this.deps.config.liveUntilMs,
@@ -222,6 +235,7 @@ export class RelayOrchestrator {
         status: send.outcome === "unknown" ? "unknown" : "failed",
         atMs: now,
       });
+      await this.clearThinkingReaction(binding, args.capabilityToken);
       return { ok: false, error: publicReplyError(send.error) };
     }
 
@@ -237,50 +251,107 @@ export class RelayOrchestrator {
       role: "assistant",
       text: trimmed,
     });
+    await this.clearThinkingReaction(binding, args.capabilityToken);
 
     return { ok: true, dryRun: send.dryRun, suppressed: send.suppressed };
   }
 
-  private async issuePlaceholder(binding: BindingConfig, ctx: RelayContext): Promise<void> {
+  private async postInboundReaction(binding: BindingConfig, ctx: RelayContext): Promise<void> {
+    const current = await this.deps.store.getContext(ctx.capabilityToken, this.nowMs());
+    if (!current || current.reactionState !== "pending") return;
     try {
-      if (!feishuEgressLive(this.deps.config, this.nowMs())) {
-        await this.deps.store.setPlaceholder(ctx.capabilityToken, "none");
-        return;
-      }
-      await this.deps.store.setPlaceholder(ctx.capabilityToken, "pending");
-      const sent = await sendFeishuTextReply(binding, ctx, PLACEHOLDER_TEXT, {
+      const added = await addThinkingReaction(binding, ctx.messageId, {
         egressLive: true,
         liveUntilMs: this.deps.config.liveUntilMs,
         nowMs: () => this.nowMs(),
         fetchImpl: this.deps.fetchImpl,
-        uuidMaterial: `${ctx.capabilityToken}:ack`,
       });
-      if (sent.ok && sent.feishuMessageId) {
-        await this.deps.store.setPlaceholder(ctx.capabilityToken, "sent", sent.feishuMessageId);
+      if (added.ok && added.reactionId) {
+        await this.rememberReaction(ctx.capabilityToken, "added", {
+          reactionId: added.reactionId,
+          messageId: ctx.messageId,
+        });
         return;
       }
-      await this.deps.store.setPlaceholder(
-        ctx.capabilityToken,
-        sent.outcome === "unknown" ? "uncertain" : "failed"
-      );
+      const reason = publicReactionReason(added.error);
+      const state = added.outcome === "unknown" ? "uncertain" : "failed";
+      await this.rememberReaction(ctx.capabilityToken, state, { error: reason });
+      this.logReaction("add_failed", reason, added.feishuCode);
     } catch {
-      // A missing column or store error must not fail the Feishu callback.
+      await this.rememberReaction(ctx.capabilityToken, "failed", { error: "store_error" });
+      this.logReaction("add_failed", "store_error");
     }
   }
 
-  /** Wait until the ack is sent, failed, or the wait expires. Then the answer is still sent. */
-  private async waitForPlaceholder(ctx: RelayContext): Promise<void> {
+  /** Wait until the reaction is stored, failed, or the wait expires. The answer is still sent. */
+  private async waitForReaction(capabilityToken: string): Promise<void> {
     if (!feishuEgressLive(this.deps.config, this.nowMs())) return;
-    const deadline = Date.now() + PLACEHOLDER_WAIT_MS;
-    const noneDeadline = Date.now() + 300;
-    let current = await this.deps.store.getContext(ctx.capabilityToken, this.nowMs());
-    while (current && Date.now() < deadline) {
-      const state = current.placeholderState ?? "none";
-      if (state === "sent" || state === "failed" || state === "uncertain") return;
-      if (state === "none" && Date.now() >= noneDeadline) return;
+    const deadline = Date.now() + REACTION_WAIT_MS;
+    for (;;) {
+      const current = await this.deps.store.getContext(capabilityToken, this.nowMs());
+      if (!current || (current.reactionState ?? "none") !== "pending") return;
+      if (Date.now() >= deadline) return;
       await new Promise((resolve) => setTimeout(resolve, 50));
-      current = await this.deps.store.getContext(ctx.capabilityToken, this.nowMs());
     }
+  }
+
+  private async clearThinkingReaction(binding: BindingConfig, capabilityToken: string): Promise<void> {
+    try {
+      if (!wantsFeishuEgress(this.deps.config)) return;
+      if (feishuEgressLive(this.deps.config, this.nowMs())) await this.waitForReaction(capabilityToken);
+      const current = await this.deps.store.getContext(capabilityToken, this.nowMs());
+      if (!current || current.reactionState !== "added" || !current.reactionId) return;
+      const removed = await deleteMessageReaction(
+        binding,
+        current.reactionMessageId ?? current.messageId,
+        current.reactionId,
+        {
+          egressLive: true,
+          ignoreClosedWindow: true,
+          liveUntilMs: this.deps.config.liveUntilMs,
+          nowMs: () => this.nowMs(),
+          fetchImpl: this.deps.fetchImpl,
+        }
+      );
+      if (removed.ok) {
+        await this.rememberReaction(capabilityToken, "cleared");
+        return;
+      }
+      const reason = publicReactionReason(removed.error);
+      await this.rememberReaction(capabilityToken, "added", {
+        reactionId: current.reactionId,
+        messageId: current.reactionMessageId ?? current.messageId,
+        error: reason,
+      });
+      this.logReaction("delete_failed", reason, removed.feishuCode);
+    } catch {
+      this.logReaction("delete_failed", "store_error");
+    }
+  }
+
+  private async rememberReaction(
+    capabilityToken: string,
+    state: NonNullable<RelayContext["reactionState"]>,
+    details?: { reactionId?: string; messageId?: string; error?: string }
+  ): Promise<boolean> {
+    try {
+      await this.deps.store.setReaction(capabilityToken, state, details);
+      return true;
+    } catch {
+      this.logReaction("store_failed", "store_error");
+      return false;
+    }
+  }
+
+  private logReaction(action: string, reason: string, feishuCode?: number): void {
+    console.log(
+      safeJsonForLog({
+        msg: "feishu_reaction",
+        action,
+        reason: publicReactionReason(reason),
+        feishu_code: typeof feishuCode === "number" ? feishuCode : undefined,
+      })
+    );
   }
 }
 
@@ -296,7 +367,12 @@ const PUBLIC_REPLY_ERRORS = new Set([
   "text_too_long",
 ]);
 
-const PLACEHOLDER_WAIT_MS = 8_000;
+const REACTION_WAIT_MS = 8_000;
+
+function publicReactionReason(error: string | undefined): string {
+  if (error && /^[a-z0-9_]{1,64}$/.test(error)) return error;
+  return "feishu_api_error";
+}
 
 function publicReplyError(error: string | undefined): string {
   if (error && PUBLIC_REPLY_ERRORS.has(error)) return error;

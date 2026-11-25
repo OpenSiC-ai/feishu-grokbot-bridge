@@ -69,7 +69,7 @@ Secret 至少 8 个字符。加载时会去掉首尾空白，中间的空格保�
 4. 权限管理只加这两条，用来收 `im.message.receive_v1`：
    - `im:message.p2p_msg:readonly`：用户发给机器人的单聊
    - `im:message.group_at_msg:readonly`：群里 @ 机器人的消息
-5. **不要**加 `im:message.group_msg`（群里全部消息，过宽），也不要加更宽的 `im:message`（获取与发送）。上面两条只读权限**不能**发消息。回复接口的最小权限是 `im:message:send_as_bot`（以应用的身份发消息）。代码默认不发送。真正回信验收前，Aaron 只需要开通这一项并再发布版本。不要在聊天里贴 App Secret。
+5. **不要**加 `im:message.group_msg`（群里全部消息，过宽），也不要加更宽的 `im:message`（获取与发送）。上面两条只读权限**不能**发消息。回复接口的最小权限是 `im:message:send_as_bot`（以应用的身份发消息）。思考中表情另外需要普通权限「发送、删除消息表情回复」`im:message.reactions:write_only`。不要为了表情改开 `im:message`。代码默认不发送。真正回信前开通这两项并再发布版本。没有表情权限时，表情会失败，正式回复仍会发送。不要在聊天里贴 App Secret。
 6. 可用范围**先只选本人**。不要在这一步保存事件请求地址。
 7. 「事件与回调」选择**将事件发送至开发者服务器**（不要选长连接；这套 Worker 没有飞书 SDK 长连接）。
 8. 在加密策略里生成 **Encrypt Key** 和 **Verification Token**。先不要填请求地址，先不要点保存 URL。

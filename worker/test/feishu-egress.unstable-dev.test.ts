@@ -104,6 +104,18 @@ describe("feishu egress workerd simulation", () => {
         );
         return;
       }
+      if (req.method === "DELETE" && req.url?.includes("/reactions/")) {
+        res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({ code: 0, msg: "success", data: {} })
+        );
+        return;
+      }
+      if (req.url?.includes("/reactions")) {
+        res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({ code: 0, msg: "success", data: { reaction_id: "react_workerd_01" } })
+        );
+        return;
+      }
       res.writeHead(200, { "content-type": "application/json" }).end(
         JSON.stringify({ code: 0, msg: "success", data: { message_id: "om_createdbymock01" } })
       );
@@ -144,9 +156,10 @@ describe("feishu egress workerd simulation", () => {
       expect(dispatched.action).toBe("dispatched");
       const grokJson = JSON.parse(grokBody) as { relay_capability: string; feishu: { message_id: string } };
       expect(grokJson.feishu.message_id).toBe(messageId);
-      const early = seen.filter((hit) => hit.method === "POST" && hit.url?.includes("/reply"));
+      const early = seen.filter((hit) => hit.method === "POST" && hit.url?.includes("/reactions"));
       expect(early).toHaveLength(1);
-      expect(early[0]?.body).toContain("已收到，正在思考");
+      expect(early[0]?.body).toContain("THINKING");
+      expect(early[0]?.body).not.toContain("已收到，正在思考");
 
       const client = await connectMcpClient(worker, BEARER, "egress-live");
       const call = await client.callTool({
@@ -178,15 +191,21 @@ describe("feishu egress workerd simulation", () => {
         expect(parsed.duplicate).toBe(true);
       }
       const replies = seen.filter((hit) => hit.method === "POST" && hit.url?.includes("/reply"));
+      const reactions = seen.filter((hit) => hit.method === "POST" && hit.url?.includes("/reactions"));
+      const deletes = seen.filter((hit) => hit.method === "DELETE" && hit.url?.includes("/reactions/"));
       const edits = seen.filter((hit) => hit.method === "PUT");
       const tokens = seen.filter((hit) => hit.url?.includes("tenant_access_token"));
       expect(tokens.length).toBeGreaterThanOrEqual(1);
-      expect(replies).toHaveLength(2);
+      expect(reactions).toHaveLength(1);
+      expect(replies).toHaveLength(1);
+      expect(deletes).toHaveLength(1);
       expect(edits).toHaveLength(0);
+      expect(reactions[0]?.url).toContain(`/im/v1/messages/${messageId}/reactions`);
+      expect(reactions[0]?.body).toContain("THINKING");
       expect(replies[0]?.url).toContain(`/im/v1/messages/${messageId}/reply`);
-      expect(replies[1]?.url).toContain(`/im/v1/messages/${messageId}/reply`);
-      expect(replies[0]?.body).toContain("已收到，正在思考");
-      expect(replies[1]?.body).toContain("mock reply");
+      expect(replies[0]?.body).toContain("mock reply");
+      expect(deletes[0]?.url).toContain(`/im/v1/messages/${messageId}/reactions/react_workerd_01`);
+      expect(JSON.stringify(seen)).not.toContain("已收到，正在思考");
       expect(replies[0]?.body).not.toContain("oc_");
       expect(elapsedMs).toBeLessThan(5000);
     } finally {

@@ -20,13 +20,23 @@ function rowToContext(row: Record<string, unknown>): RelayContext {
     expiresAtMs: Number(row.expires_at_ms),
     mentionedBot: Boolean(row.mentioned_bot),
     replyCompleted: Boolean(row.reply_completed),
-    placeholderMessageId: row.placeholder_message_id ? String(row.placeholder_message_id) : undefined,
-    placeholderState: placeholderState(row.placeholder_state),
+    reactionId: row.reaction_id ? String(row.reaction_id) : undefined,
+    reactionMessageId: row.reaction_message_id ? String(row.reaction_message_id) : undefined,
+    reactionState: reactionState(row.reaction_state),
+    reactionError: row.reaction_error ? String(row.reaction_error) : undefined,
   };
 }
 
-function placeholderState(value: unknown): RelayContext["placeholderState"] {
-  if (value === "pending" || value === "sent" || value === "failed" || value === "uncertain") return value;
+function reactionState(value: unknown): RelayContext["reactionState"] {
+  if (
+    value === "pending" ||
+    value === "added" ||
+    value === "failed" ||
+    value === "uncertain" ||
+    value === "cleared"
+  ) {
+    return value;
+  }
   return "none";
 }
 
@@ -68,16 +78,29 @@ export class D1RelayStore implements RelayStore {
       .run();
   }
 
-  async setPlaceholder(
+  async setReaction(
     capabilityToken: string,
-    state: NonNullable<RelayContext["placeholderState"]>,
-    messageId?: string
+    state: NonNullable<RelayContext["reactionState"]>,
+    details?: { reactionId?: string; messageId?: string; error?: string }
   ): Promise<void> {
+    if (details) {
+      await this.db
+        .prepare(
+          `UPDATE capabilities
+           SET reaction_state = ?, reaction_id = ?, reaction_message_id = ?, reaction_error = ?
+           WHERE capability_token = ?`
+        )
+        .bind(state, details.reactionId ?? null, details.messageId ?? null, details.error ?? null, capabilityToken)
+        .run();
+      return;
+    }
     await this.db
       .prepare(
-        `UPDATE capabilities SET placeholder_state = ?, placeholder_message_id = ? WHERE capability_token = ?`
+        `UPDATE capabilities
+         SET reaction_state = ?, reaction_error = CASE WHEN ? = 'cleared' THEN NULL ELSE reaction_error END
+         WHERE capability_token = ?`
       )
-      .bind(state, messageId ?? null, capabilityToken)
+      .bind(state, state, capabilityToken)
       .run();
   }
 

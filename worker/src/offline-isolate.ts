@@ -36,6 +36,9 @@ export async function runTurnIsolation(schemaSql: string): Promise<Record<string
       const created = `om_ack${String(hits.length).padStart(8, "0")}`;
       return Response.json({ code: 0, data: { message_id: created } });
     }
+    if (url.includes("/reactions")) {
+      return Response.json({ code: 0, data: { reaction_id: "react_isolate_0001" } });
+    }
     return Response.json({ code: 0 });
   };
 
