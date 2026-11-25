@@ -1,5 +1,5 @@
 import type { BindingConfig, RelayConfig } from "../config";
-import { addThinkingReaction, deleteMessageReaction } from "../feishu/reaction";
+import { addThinkingReaction, deleteMessageReaction, type ReactionIdDiagnostic } from "../feishu/reaction";
 import { sendFeishuTextReply } from "../feishu/reply";
 import { buildGrokDispatchBody } from "../grok/dispatch-body";
 import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
@@ -276,7 +276,7 @@ export class RelayOrchestrator {
       const reason = publicReactionReason(added.error);
       const state = added.outcome === "unknown" ? "uncertain" : "failed";
       await this.rememberReaction(ctx.capabilityToken, state, { error: reason });
-      this.logReaction("add_failed", reason, added.feishuCode);
+      this.logReaction("add_failed", reason, added.feishuCode, added.diagnostic);
     } catch {
       await this.rememberReaction(ctx.capabilityToken, "failed", { error: "store_error" });
       this.logReaction("add_failed", "store_error");
@@ -343,13 +343,26 @@ export class RelayOrchestrator {
     }
   }
 
-  private logReaction(action: string, reason: string, feishuCode?: number): void {
+  private logReaction(
+    action: string,
+    reason: string,
+    feishuCode?: number,
+    diagnostic?: ReactionIdDiagnostic
+  ): void {
     console.log(
       safeJsonForLog({
         msg: "feishu_reaction",
         action,
         reason: publicReactionReason(reason),
         feishu_code: typeof feishuCode === "number" ? feishuCode : undefined,
+        ...(diagnostic
+          ? {
+              reaction_id_length: diagnostic.id_length,
+              reaction_id_type: diagnostic.id_type,
+              reaction_id_has_non_safe_charset: diagnostic.has_non_safe_charset,
+              reaction_data_keys: diagnostic.data_keys,
+            }
+          : {}),
       })
     );
   }

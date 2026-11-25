@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RelayConfig } from "../src/config";
-import { RECEIPT_EMOJI_TYPE } from "../src/feishu/reaction";
+import { addThinkingReaction, deleteMessageReaction, RECEIPT_EMOJI_TYPE } from "../src/feishu/reaction";
 import { RelayOrchestrator } from "../src/relay/orchestrator";
 import { MemoryRelayStore } from "../src/store/memory-store";
 import type { ParsedFeishuMessage } from "../src/types";
@@ -243,5 +243,198 @@ describe("receipt reaction", () => {
     const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
     expect(answer).toMatchObject({ ok: true, dryRun: true });
     expect(fetchImpl.mock.calls.every((call) => String(call[0]).includes("grok.example"))).toBe(true);
+  });
+});
+
+const OFFICIAL_REACTION_ID = "ZCaCIjUBVVWSrm5L-3ZTwsNa8dHVplEzzSfJVUVLMLcS_";
+const LONG_REACTION_ID = `ZCaCIjUBVVWSrm5L-3ZTw${"a".repeat(140)}sNa8dHVplEzzSfJVUVLMLcS_`;
+const EXTRA_REACTION_ID = "ZCaCIjUBVVWSrm5L-3ZTw.sNa8+dHVp=EzzSfJVUVLMLcS_";
+
+function reactionBinding() {
+  return config().bindings[0]!;
+}
+
+function reactionDeps(fetchImpl: typeof fetch) {
+  return {
+    egressLive: true,
+    liveUntilMs: 4_102_444_800_000,
+    fetchImpl,
+  };
+}
+
+function fetchReactionData(data: unknown) {
+  return vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("tenant_access_token")) {
+      return Response.json({ code: 0, tenant_access_token: TOKEN, expire: 7200 });
+    }
+    return Response.json({ code: 0, msg: "success", data });
+  });
+}
+
+describe("reaction id parsing", () => {
+  it("keeps the official reaction_id shape", async () => {
+    expect(OFFICIAL_REACTION_ID.length).toBeGreaterThan(20);
+    const added = await addThinkingReaction(
+      reactionBinding(),
+      INBOUND,
+      reactionDeps(fetchReactionData({
+        reaction_id: OFFICIAL_REACTION_ID,
+        operator: { operator_id: "ou_ff0b7ba35fb67dfc", operator_type: "app" },
+        action_time: "1663054162546",
+        reaction_type: { emoji_type: RECEIPT_EMOJI_TYPE },
+      }))
+    );
+    expect(added).toMatchObject({ ok: true, reactionId: OFFICIAL_REACTION_ID });
+  });
+
+  it("stringifies a numeric reaction_id", async () => {
+    const added = await addThinkingReaction(
+      reactionBinding(),
+      INBOUND,
+      reactionDeps(fetchReactionData({ reaction_id: 1663054162546 }))
+    );
+    expect(added.reactionId).toBe("1663054162546");
+  });
+
+  it("keeps an id longer than 128 characters", async () => {
+    expect(LONG_REACTION_ID.length).toBeGreaterThan(128);
+    const added = await addThinkingReaction(
+      reactionBinding(),
+      INBOUND,
+      reactionDeps(fetchReactionData({ reaction_id: LONG_REACTION_ID }))
+    );
+    expect(added.reactionId).toBe(LONG_REACTION_ID);
+  });
+
+  it("keeps documented extra characters and encodes them on delete", async () => {
+    const added = await addThinkingReaction(
+      reactionBinding(),
+      INBOUND,
+      reactionDeps(fetchReactionData({ reaction_id: EXTRA_REACTION_ID }))
+    );
+    expect(added.reactionId).toBe(EXTRA_REACTION_ID);
+    let deleted = "";
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (!url.includes("tenant_access_token")) deleted = url;
+      if (url.includes("tenant_access_token")) {
+        return Response.json({ code: 0, tenant_access_token: TOKEN, expire: 7200 });
+      }
+      return Response.json({ code: 0, data: {} });
+    });
+    const removed = await deleteMessageReaction(reactionBinding(), INBOUND, EXTRA_REACTION_ID, reactionDeps(fetchImpl));
+    expect(removed.ok).toBe(true);
+    expect(deleted).toBe(
+      `https://open.feishu.cn/open-apis/im/v1/messages/${INBOUND}/reactions/${encodeURIComponent(EXTRA_REACTION_ID)}`
+    );
+  });
+
+  it("reads nested and stringified reaction ids", async () => {
+    const nested = await addThinkingReaction(
+      reactionBinding(),
+      INBOUND,
+      reactionDeps(fetchReactionData({ message_reaction: { reaction_id: OFFICIAL_REACTION_ID } }))
+    );
+    expect(nested.reactionId).toBe(OFFICIAL_REACTION_ID);
+    const camel = await addThinkingReaction(
+      reactionBinding(),
+      INBOUND,
+      reactionDeps(fetchReactionData({ reactionId: OFFICIAL_REACTION_ID }))
+    );
+    expect(camel.reactionId).toBe(OFFICIAL_REACTION_ID);
+    const packed = await addThinkingReaction(
+      reactionBinding(),
+      INBOUND,
+      reactionDeps(fetchReactionData(JSON.stringify({ reaction_id: OFFICIAL_REACTION_ID })))
+    );
+    expect(packed.reactionId).toBe(OFFICIAL_REACTION_ID);
+  });
+
+  it("logs only redacted id diagnostics when the id is still missing", async () => {
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((line?: unknown) => {
+      logs.push(String(line));
+    });
+    const operatorId = "ou_shouldnotappear0001";
+    const calls: Call[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = String(init?.body ?? "");
+      calls.push({ url, method, body, authorization: "" });
+      if (url.includes("grok.example")) return new Response("ok", { status: 200 });
+      if (url.includes("tenant_access_token")) {
+        return Response.json({ code: 0, tenant_access_token: TOKEN, expire: 7200 });
+      }
+      if (method === "POST" && url.includes("/reactions")) {
+        return Response.json({
+          code: 0,
+          msg: "success",
+          data: {
+            operator: { operator_id: operatorId, operator_type: "app" },
+            action_time: "1663054162546",
+            reaction_type: { emoji_type: RECEIPT_EMOJI_TYPE },
+          },
+        });
+      }
+      return Response.json({ code: 0, data: { message_id: "om_answermessage1" } });
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: config(), store, fetchImpl, now: () => 5_000 });
+    const inbound = await orch.handleFeishuMessage(APP, message());
+    const saved = await store.getContext(inbound.relayCapability!, 5_000);
+    expect(saved?.reactionState).toBe("uncertain");
+    expect(saved?.reactionError).toBe("reaction_id_missing");
+    expect(saved?.reactionId).toBeUndefined();
+    const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
+    expect(answer.ok).toBe(true);
+    expect(replyPosts(calls)).toHaveLength(1);
+    expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(0);
+    expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
+    const logged = logs.join("\n");
+    expect(logged).toContain("reaction_id_missing");
+    expect(logged).toContain("\"reaction_id_length\":0");
+    expect(logged).toContain("\"reaction_id_type\":\"missing\"");
+    expect(logged).toContain("\"reaction_id_has_non_safe_charset\":false");
+    expect(logged).toContain("action_time");
+    expect(logged).toContain("operator");
+    expect(logged).not.toContain(operatorId);
+    expect(logged).not.toContain(TOKEN);
+    expect(logged).not.toContain(SECRET);
+    spy.mockRestore();
+  });
+
+  it("stores a long official id and deletes it after the new reply", async () => {
+    const calls: Call[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = String(init?.body ?? "");
+      calls.push({ url, method, body, authorization: "" });
+      if (url.includes("grok.example")) return new Response("ok", { status: 200 });
+      if (url.includes("tenant_access_token")) {
+        return Response.json({ code: 0, tenant_access_token: TOKEN, expire: 7200 });
+      }
+      if (method === "DELETE") return Response.json({ code: 0, data: {} });
+      if (url.includes("/reactions")) {
+        return Response.json({
+          code: 0,
+          msg: "success",
+          data: { reaction_id: LONG_REACTION_ID, reaction_type: { emoji_type: "Status_PrivateMessage" } },
+        });
+      }
+      return Response.json({ code: 0, data: { message_id: "om_answermessage1" } });
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: config(), store, fetchImpl, now: () => 5_000 });
+    const inbound = await orch.handleFeishuMessage(APP, message());
+    expect((await store.getContext(inbound.relayCapability!, 5_000))?.reactionId).toBe(LONG_REACTION_ID);
+    const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
+    expect(answer.ok).toBe(true);
+    expect(JSON.parse(JSON.parse(replyPosts(calls)[0]!.body).content)).toEqual({ text: "正式答案" });
+    expect(reactionPosts(calls)[0]?.body).toContain("Status_PrivateMessage");
+    expect(calls.some((call) => call.method === "DELETE" && call.url.endsWith(`/reactions/${encodeURIComponent(LONG_REACTION_ID)}`))).toBe(true);
+    expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
   });
 });
