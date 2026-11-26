@@ -5,3 +5,5 @@ dist-bundle/
 .dev.vars
 *.log
 .DS_Store
+
+worker/artifacts/

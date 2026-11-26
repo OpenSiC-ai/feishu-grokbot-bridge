@@ -4,13 +4,13 @@ import type { ReplyFormat, ReplyImageInput } from "../feishu/outbound-content";
 import { planOutboundReply } from "../feishu/outbound-content";
 import { lookupContactUserByName } from "../feishu/contact-lookup";
 import { lookupJoinedChatByName } from "../feishu/joined-chat-lookup";
+import { loadGroupMentionContext } from "../feishu/group-history";
 import { mergeContactAndJoinedChatLookups } from "./merge-direct-lookups";
 import { sendFeishuComposedDirect } from "../feishu/direct-send";
 import { sendFeishuComposedReply } from "../feishu/reply";
 import { buildGrokDispatchBody } from "../grok/dispatch-body";
 import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
-import { feishuEgressLive, grokDispatchLive, wantsFeishuEgress, wantsGrokDispatch } from "../lib/egress";
-import { liveWindowOpen } from "../lib/live-window";
+import { feishuEgressLive, grokDispatchLive, wantsFeishuEgress } from "../lib/egress";
 import { safeJsonForLog } from "../lib/redact";
 import {
   dispatchDedupKey,
@@ -30,6 +30,7 @@ import {
   PILOT_DIRECT_BINDING_ID,
   resolveDirectTarget,
   targetIdentity,
+  targetMatchesOpenInbound,
   type KnownDirectTarget,
   type ResolvedDirectTarget,
 } from "./direct-target";
@@ -69,9 +70,6 @@ export class RelayOrchestrator {
     if (!parsed.text) return { action: "skipped", detail: "empty_text" };
 
     const now = this.nowMs();
-    if (wantsGrokDispatch(this.deps.config) && !liveWindowOpen(this.deps.config.liveUntilMs, now)) {
-      return { action: "skipped", detail: "live_window_closed" };
-    }
     const inKey = inboundDedupKey(feishuAppId, parsed.messageId);
     if (!(await this.deps.store.markInboundOnce(inKey, this.deps.config.dedupTtlMs, now))) {
       return { action: "duplicate" };
@@ -129,6 +127,27 @@ export class RelayOrchestrator {
       text: parsed.text,
     });
 
+    let groupRecent: Parameters<typeof buildGrokDispatchBody>[0]["groupRecent"];
+    let repliedTo: Parameters<typeof buildGrokDispatchBody>[0]["repliedTo"];
+    let groupHistoryError: Parameters<typeof buildGrokDispatchBody>[0]["groupHistoryError"];
+    if (parsed.chatKind === "group" && parsed.mentionedBot) {
+      try {
+        const groupContext = await loadGroupMentionContext(binding, parsed, {
+          fetchImpl: this.deps.fetchImpl,
+          botOpenId: binding.botOpenId,
+        });
+        groupRecent = groupContext.group_recent;
+        repliedTo = groupContext.replied_to;
+        groupHistoryError = groupContext.group_history_error;
+        if (groupHistoryError) {
+          this.logGroupHistory(groupHistoryError);
+        }
+      } catch {
+        groupHistoryError = "feishu_group_history_unavailable";
+        this.logGroupHistory(groupHistoryError);
+      }
+    }
+
     const body = buildGrokDispatchBody({
       capabilityToken,
       correlationId,
@@ -143,6 +162,9 @@ export class RelayOrchestrator {
       mentionedBot: parsed.mentionedBot,
       text: parsed.text,
       priorTurns,
+      groupRecent,
+      repliedTo,
+      groupHistoryError,
     });
 
     const dispatch = await dispatchGrokRoutineWebhook(binding, body, {
@@ -201,15 +223,6 @@ export class RelayOrchestrator {
     const trimmed = args.text.trim();
     const planned = planOutboundReply(trimmed, args.images, args.format);
     if (!planned.ok) return { ok: false, error: publicReplyError(planned.error) };
-
-    if (
-      !this.deps.config.masterDryRun &&
-      this.deps.config.feishuEgressLive &&
-      !liveWindowOpen(this.deps.config.liveUntilMs, this.nowMs())
-    ) {
-      await this.clearThinkingReaction(binding, args.capabilityToken);
-      return { ok: false, error: "live_window_closed" };
-    }
 
     if (ctx.replyCompleted) {
       await this.clearThinkingReaction(binding, args.capabilityToken);
@@ -300,7 +313,8 @@ export class RelayOrchestrator {
     const binding = this.deps.config.bindings.find((item) => item.bindingId === PILOT_DIRECT_BINDING_ID);
     if (!binding) return { ok: false, error: "binding_not_found" };
 
-    if (await this.deps.store.hasOpenInboundCapability(binding.bindingId, now)) {
+    const openInbounds = await this.deps.store.listOpenInboundConversations(binding.bindingId, now);
+    if (openInbounds.length > 0 && args.target === undefined) {
       return { ok: false, error: "use_feishu_send_reply" };
     }
 
@@ -310,14 +324,6 @@ export class RelayOrchestrator {
     const trimmed = args.text.trim();
     const planned = planOutboundReply(trimmed, args.images, args.format);
     if (!planned.ok) return { ok: false, error: publicReplyError(planned.error) };
-
-    if (
-      !this.deps.config.masterDryRun &&
-      this.deps.config.feishuEgressLive &&
-      !liveWindowOpen(this.deps.config.liveUntilMs, this.nowMs())
-    ) {
-      return { ok: false, error: "live_window_closed" };
-    }
 
     const known = await this.deps.store.listKnownDirectTargets(binding.bindingId);
     const resolved = resolveDirectTarget({
@@ -339,6 +345,10 @@ export class RelayOrchestrator {
       target = merged.target;
     } else {
       return { ok: false, error: resolved.error };
+    }
+
+    if (openInbounds.length > 0 && targetMatchesOpenInbound(target, openInbounds)) {
+      return { ok: false, error: "use_feishu_send_reply" };
     }
 
     const outKey = directOutboundDedupKey(binding.bindingId, idempotencyKey);
@@ -452,7 +462,11 @@ export class RelayOrchestrator {
     return { ok: true, dryRun: send.dryRun, suppressed: send.suppressed };
   }
 
-  private async rememberDirectTarget(
+  private logGroupHistory(reason: string): void {
+    console.log(safeJsonForLog({ msg: "feishu_group_history", reason }));
+  }
+
+    private async rememberDirectTarget(
     bindingId: string,
     parsed: ParsedFeishuMessage,
     nowMs: number

@@ -1,10 +1,13 @@
-/** Epoch milliseconds. null means missing or illegal, which is closed. */
+/** Epoch milliseconds. Parsing is retained only for leftover env compatibility. */
 export type LiveUntilMs = number | null;
 
 /**
- * Only a 13-digit epoch millisecond timestamp is legal.
- * Empty, seconds, ISO text, and other junk are closed.
- * The window is open only while now is strictly before the deadline.
+ * Time-window gating has been removed. Ingress, egress, and dispatch
+ * no longer consult RELAY_LIVE_UNTIL_MS. A missing, expired, or far-future
+ * (for example 2100-01-01) value must not close traffic.
+ *
+ * This parser is kept so leftover bindings can still be read, but the
+ * result is never used as a gate.
  */
 export function parseLiveUntil(raw: string | undefined): LiveUntilMs {
   if (raw === undefined) return null;
@@ -15,7 +18,11 @@ export function parseLiveUntil(raw: string | undefined): LiveUntilMs {
   return ms;
 }
 
-export function liveWindowOpen(untilMs: LiveUntilMs, nowMs: number): boolean {
-  if (untilMs === null || !Number.isFinite(untilMs) || !Number.isFinite(nowMs)) return false;
-  return nowMs < untilMs;
+/**
+ * Always true. Deprecated as a gate: healthz may still expose
+ * `live_window_open`, which stays true and does not control traffic.
+ * Arguments are ignored, including a production value of 4102444800000.
+ */
+export function liveWindowOpen(_untilMs?: LiveUntilMs, _nowMs?: number): boolean {
+  return true;
 }

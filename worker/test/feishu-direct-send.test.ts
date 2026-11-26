@@ -4,7 +4,7 @@ import type { RelayConfig } from "../src/config";
 import { isFeishuContactLookupUrl } from "../src/feishu/contact-lookup";
 import { isFeishuJoinedChatListUrl } from "../src/feishu/joined-chat-lookup";
 import { parseImMessageReceiveV1 } from "../src/feishu/message-parse";
-import { forbiddenRecipientFields, resolveDirectTarget } from "../src/relay/direct-target";
+import { forbiddenRecipientFields, resolveDirectTarget, targetMatchesOpenInbound } from "../src/relay/direct-target";
 import { RelayOrchestrator } from "../src/relay/orchestrator";
 import { MemoryRelayStore } from "../src/store/memory-store";
 import type { ParsedFeishuMessage } from "../src/types";
@@ -148,7 +148,7 @@ function feishuFetch(opts?: {
 }
 
 function messageApiCalls(calls: Array<{ url: string; body: string }>) {
-  return calls.filter((call) => /\/open-apis\/im\/v1\/messages(\?|$)/.test(call.url));
+  return calls.filter((call) => /\/open-apis\/im\/v1\/messages\?receive_id_type=/.test(call.url));
 }
 
 function contactApiCalls(calls: Array<{ url: string; body: string }>) {
@@ -221,6 +221,29 @@ describe("direct target resolution", () => {
     expect(resolveDirectTarget({ target: "Alice Smith", known, allowlist }).error).toBe("target_ambiguous");
     expect(resolveDirectTarget({ known, allowlist }).error).toBe("target_required");
     expect(forbiddenRecipientFields({ text: "hi", chat_id: GROUP_ID, idempotency_key: "k" })).toEqual(["chat_id"]);
+  });
+
+  it("treats the same chat_id or p2p counterpart as the current inbound conversation", () => {
+    const p2pOpen = [{ chatId: CHAT_ID, chatKind: "p2p" as const, senderOpenId: OPEN_ID }];
+    const groupOpen = [{ chatId: GROUP_ID, chatKind: "group" as const, senderOpenId: OPEN_ID }];
+    expect(
+      targetMatchesOpenInbound({ kind: "p2p", receiveIdType: "open_id", receiveId: OPEN_ID }, p2pOpen)
+    ).toBe(true);
+    expect(
+      targetMatchesOpenInbound({ kind: "p2p", receiveIdType: "open_id", receiveId: OPEN_ID, chatId: CHAT_ID }, p2pOpen)
+    ).toBe(true);
+    expect(
+      targetMatchesOpenInbound({ kind: "group", receiveIdType: "chat_id", receiveId: GROUP_ID, chatId: GROUP_ID }, groupOpen)
+    ).toBe(true);
+    expect(
+      targetMatchesOpenInbound({ kind: "group", receiveIdType: "chat_id", receiveId: GROUP_ID, chatId: GROUP_ID }, p2pOpen)
+    ).toBe(false);
+    expect(
+      targetMatchesOpenInbound({ kind: "p2p", receiveIdType: "open_id", receiveId: ALLOW_OPEN_ID }, p2pOpen)
+    ).toBe(false);
+    expect(
+      targetMatchesOpenInbound({ kind: "p2p", receiveIdType: "open_id", receiveId: OPEN_ID }, groupOpen)
+    ).toBe(false);
   });
 });
 
@@ -1013,5 +1036,166 @@ describe("feishu_send_direct joined chat lookup", () => {
     expect(messageApiCalls(calls)).toHaveLength(0);
     expect(joinedChatApiCalls(calls)).toHaveLength(0);
     expect(contactApiCalls(calls)).toHaveLength(0);
+  });
+});
+
+describe("feishu_send_direct with an open inbound capability", () => {
+  it("still rejects an omitted target while a reply capability is open", async () => {
+    const { fetchImpl, calls } = feishuFetch();
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const inbound = await orch.handleFeishuMessage(APP, parsedP2p());
+    expect(inbound.relayCapability).toBeTruthy();
+    const blocked = await orch.completeFeishuDirect({ text: "不要省略目标", idempotencyKey: "k-open-omit" });
+    expect(blocked).toEqual({ ok: false, error: "use_feishu_send_reply" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(contactApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
+    const ctx = await store.getContext(inbound.relayCapability!, 5_000);
+    expect(ctx?.replyCompleted).toBeFalsy();
+  });
+
+  it("rejects a target that uniquely resolves to the current p2p conversation", async () => {
+    const { fetchImpl, calls } = feishuFetch();
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    await rememberThenClose(orch, store, 5_000, parsedP2p());
+    const inbound = await orch.handleFeishuMessage(APP, parsedP2p({ messageId: "om_inboundp2p0000003", text: "再向我发" }));
+    const blocked = await orch.completeFeishuDirect({
+      text: "不应直接发回当前私聊",
+      idempotencyKey: "k-open-same-p2p",
+      target: "试点用户",
+    });
+    expect(blocked).toEqual({ ok: false, error: "use_feishu_send_reply" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+    const ctx = await store.getContext(inbound.relayCapability!, 5_000);
+    expect(ctx?.replyCompleted).toBeFalsy();
+  });
+
+  it("rejects a target that uniquely resolves to the current group conversation", async () => {
+    const { fetchImpl, calls } = feishuFetch({ chatId: GROUP_ID });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const inbound = await orch.handleFeishuMessage(APP, {
+      messageId: "om_inboundgroup000003",
+      chatId: GROUP_ID,
+      chatKind: "group",
+      senderOpenId: "ou_groupmember0000001",
+      chatName: "项目群",
+      text: "@bot 在群里说",
+      mentionedBot: true,
+    });
+    const blocked = await orch.completeFeishuDirect({
+      text: "不应直接发回当前群",
+      idempotencyKey: "k-open-same-group",
+      target: "项目群",
+    });
+    expect(blocked).toEqual({ ok: false, error: "use_feishu_send_reply" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+    const ctx = await store.getContext(inbound.relayCapability!, 5_000);
+    expect(ctx?.replyCompleted).toBeFalsy();
+  });
+
+  it("sends to another known group, does not consume the inbound capability, and still allows feishu_send_reply", async () => {
+    const { fetchImpl, calls } = feishuFetch({ chatId: GROUP_ID });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    await rememberThenClose(orch, store, 5_000, {
+      messageId: "om_inboundgroup000004",
+      chatId: GROUP_ID,
+      chatKind: "group",
+      senderOpenId: "ou_groupmember0000001",
+      chatName: "内部测试群",
+      text: "@bot 建档",
+      mentionedBot: true,
+    });
+    const inbound = await orch.handleFeishuMessage(APP, parsedP2p({ messageId: "om_inboundp2p0000004", text: "请再向内部测试群发一条" }));
+    expect(inbound.relayCapability).toBeTruthy();
+    const sent = await orch.completeFeishuDirect({
+      text: "群测试消息",
+      idempotencyKey: "k-open-other-group",
+      target: "内部测试群",
+    });
+    expect(sent).toMatchObject({ ok: true, dryRun: false });
+    const create = messageApiCalls(calls);
+    expect(create).toHaveLength(1);
+    expect(create[0]?.url).toBe("https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id");
+    expect(JSON.parse(create[0]!.body)).toMatchObject({ receive_id: GROUP_ID, msg_type: "text" });
+
+    const mid = await store.getContext(inbound.relayCapability!, 5_000);
+    expect(mid?.replyCompleted).toBeFalsy();
+
+    const reply = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "已经发到群里了" });
+    expect(reply).toMatchObject({ ok: true, dryRun: false });
+    const after = await store.getContext(inbound.relayCapability!, 5_000);
+    expect(after?.replyCompleted).toBe(true);
+    const replyCalls = calls.filter((call) => call.url.includes("/open-apis/im/v1/messages/") && call.url.endsWith("/reply"));
+    expect(replyCalls).toHaveLength(1);
+    expect(messageApiCalls(calls)).toHaveLength(1);
+  });
+
+  it("sends to another allowlisted person while a p2p reply capability stays open", async () => {
+    const { fetchImpl, calls } = feishuFetch({ chatId: "oc_allowlistp2pchat001" });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({
+      config: liveConfig({
+        bindings: [
+          binding({
+            directAllowlist: [
+              { alias: "同事甲", kind: "p2p", receiveIdType: "open_id", receiveId: ALLOW_OPEN_ID },
+            ],
+          }),
+        ],
+      }),
+      store,
+      fetchImpl,
+      now: () => 5_000,
+    });
+    const inbound = await orch.handleFeishuMessage(APP, parsedP2p());
+    const sent = await orch.completeFeishuDirect({
+      text: "发给另一个人",
+      idempotencyKey: "k-open-other-person",
+      target: "同事甲",
+    });
+    expect(sent).toMatchObject({ ok: true, dryRun: false });
+    const create = messageApiCalls(calls);
+    expect(create).toHaveLength(1);
+    expect(create[0]?.url).toContain("receive_id_type=open_id");
+    expect(JSON.parse(create[0]!.body).receive_id).toBe(ALLOW_OPEN_ID);
+    const mid = await store.getContext(inbound.relayCapability!, 5_000);
+    expect(mid?.replyCompleted).toBeFalsy();
+    const reply = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "私聊回复" });
+    expect(reply).toMatchObject({ ok: true, dryRun: false });
+  });
+
+  it("keeps original resolution errors instead of use_feishu_send_reply", async () => {
+    const { fetchImpl, calls } = feishuFetch();
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({
+      config: liveConfig({
+        bindings: [
+          binding({
+            directAllowlist: [
+              { alias: "Alice Smith", kind: "p2p", receiveIdType: "open_id", receiveId: "ou_differentuser0001" },
+            ],
+          }),
+        ],
+      }),
+      store,
+      fetchImpl,
+      now: () => 5_000,
+    });
+    await rememberThenClose(orch, store, 5_000, parsedP2p({ senderName: "Alice Smith" }));
+    await orch.handleFeishuMessage(
+      APP,
+      parsedP2p({ messageId: "om_inboundp2p0000005", text: "还有未完成回复", senderName: "Alice Smith" })
+    );
+    const missing = await orch.completeFeishuDirect({ text: "x", idempotencyKey: "k-open-missing", target: "陌生人" });
+    const invalid = await orch.completeFeishuDirect({ text: "x", idempotencyKey: "k-open-invalid", target: OPEN_ID });
+    const ambiguous = await orch.completeFeishuDirect({ text: "x", idempotencyKey: "k-open-ambig", target: "Alice Smith" });
+    expect(missing).toEqual({ ok: false, error: "target_not_found" });
+    expect(invalid).toEqual({ ok: false, error: "target_invalid" });
+    expect(ambiguous).toEqual({ ok: false, error: "target_ambiguous" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
   });
 });

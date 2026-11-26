@@ -1,4 +1,4 @@
-import type { KnownDirectTarget } from "../relay/direct-target";
+import type { KnownDirectTarget, OpenInboundConversation } from "../relay/direct-target";
 import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
 
 export type OutboundClaim = "claimed" | "duplicate" | "in_flight" | "capability_consumed" | "unknown_outcome";
@@ -60,11 +60,11 @@ export interface RelayStore {
   tryClaimOutbound(record: OutboundSendRecord): Promise<OutboundClaim>;
   recordOutbound(record: OutboundSendRecord): Promise<void>;
   getOutbound(key: string): Promise<OutboundSendRecord | undefined>;
-}
 
   upsertKnownDirectTarget(target: KnownDirectTarget): Promise<void>;
   listKnownDirectTargets(bindingId: string): Promise<KnownDirectTarget[]>;
   hasOpenInboundCapability(bindingId: string, nowMs: number): Promise<boolean>;
+  listOpenInboundConversations(bindingId: string, nowMs: number): Promise<OpenInboundConversation[]>;
 
   tryClaimDirectOutbound(record: DirectOutboundRecord): Promise<DirectOutboundClaim>;
   recordDirectOutbound(record: DirectOutboundRecord): Promise<void>;

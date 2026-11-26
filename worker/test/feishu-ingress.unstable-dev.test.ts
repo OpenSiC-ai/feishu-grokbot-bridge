@@ -48,6 +48,7 @@ describe("feishu ingress (unstable_dev + D1)", () => {
       masterDryRun: boolean;
       grok_dispatch_live: boolean;
       feishu_egress_live: boolean;
+      live_window_open: boolean;
       pilot_synthetic_ingress_enabled: boolean;
       feishu_crypto_ingress: { status: string; live_feishu_verified: boolean; blockers: string[] };
     };
@@ -55,6 +56,7 @@ describe("feishu ingress (unstable_dev + D1)", () => {
     expect(json.masterDryRun).toBe(true);
     expect(json.grok_dispatch_live).toBe(false);
     expect(json.feishu_egress_live).toBe(false);
+    expect(json.live_window_open).toBe(true);
     expect(json.pilot_synthetic_ingress_enabled).toBe(false);
     expect(json.feishu_crypto_ingress.status).toBe("configured_unverified");
     expect(json.feishu_crypto_ingress.live_feishu_verified).toBe(false);

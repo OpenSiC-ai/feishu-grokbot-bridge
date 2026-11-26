@@ -40,8 +40,8 @@ export type RelayConfig = {
   feishuVerificationToken?: string;
   feishuBotOpenId?: string;
   /**
-   * Real Grok dispatch and Feishu egress also require this deadline.
-   * null means missing or illegal, which stays closed.
+   * Leftover RELAY_LIVE_UNTIL_MS, if present. Parsed for compatibility only.
+   * It is not a gate; missing, expired, or far-future values do not close traffic.
    */
   liveUntilMs: number | null;
   /** Pilot cap for feishu_send_direct. Defaults to 10 when omitted. */

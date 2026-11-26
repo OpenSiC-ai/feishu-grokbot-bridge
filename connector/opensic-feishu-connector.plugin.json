@@ -28,6 +28,7 @@
     "path_template": "/feishu/<binding_id>/events"
   },
   "live_window_env": "RELAY_LIVE_UNTIL_MS",
+  "live_window_removed": true,
   "optional_plain_text": ["RELAY_LIVE_UNTIL_MS", "RELAY_BINDINGS_JSON"],
   "default_safety": {
     "RELAY_DRY_RUN": true,

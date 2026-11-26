@@ -1,5 +1,5 @@
 import type { BindingConfig } from "../config";
-import { liveWindowOpen, type LiveUntilMs } from "../lib/live-window";
+import type { LiveUntilMs } from "../lib/live-window";
 import type { RelayContext } from "../types";
 import { downloadPublicImage, uploadMessageImage } from "./image-transfer";
 import { applyUploadedImages, planOutboundReply, type ReplyFormat, type ReplyImageInput } from "./outbound-content";
@@ -24,6 +24,7 @@ export type FeishuReplyDeps = {
   fetchImpl?: typeof fetch;
   tokenTimeoutMs?: number;
   replyTimeoutMs?: number;
+  /** Ignored. Time-window gating has been removed. */
   liveUntilMs?: LiveUntilMs;
   nowMs?: () => number;
   /** Feishu dedups identical uuids for one hour. */
@@ -48,9 +49,6 @@ export async function sendFeishuTextReply(
 ): Promise<FeishuSendResult> {
   if (!deps.egressLive) {
     return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled" };
-  }
-  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
-    return { ok: false, dryRun: false, error: "live_window_closed" };
   }
 
   const origin = feishuOrigin(binding.feishuDomain);
@@ -114,9 +112,6 @@ async function deliverFeishuReply(
   if (!deps.egressLive) {
     return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled" };
   }
-  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
-    return { ok: false, dryRun: false, error: "live_window_closed" };
-  }
 
   const origin = feishuOrigin(binding.feishuDomain);
   const secret = binding.feishuAppSecret?.trim() ?? "";
@@ -131,15 +126,9 @@ async function deliverFeishuReply(
   const tokenTimeout = deps.tokenTimeoutMs ?? 4_000;
   const replyTimeout = deps.replyTimeoutMs ?? 8_000;
 
-  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
-    return { ok: false, dryRun: false, error: "live_window_closed" };
-  }
   const token = await fetchTenantToken(fetchImpl, origin, binding.feishuAppId, secret, tokenTimeout);
   if (!token.ok) return { ok: false, dryRun: false, error: "feishu_token_failed" };
 
-  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
-    return { ok: false, dryRun: false, error: "live_window_closed" };
-  }
   const uuid = (await sha256Hex(deps.uuidMaterial ?? ctx.capabilityToken)).slice(0, 50);
   const replyUrl = `${origin}/open-apis/im/v1/messages/${encodeURIComponent(ctx.messageId)}/reply`;
   let response: Response;

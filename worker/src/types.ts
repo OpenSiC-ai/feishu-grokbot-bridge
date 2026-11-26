@@ -53,6 +53,12 @@ export type GrokWebhookDispatchBody = {
     /** Short extract of turns dropped by the history budget. Absent when nothing was dropped. */
     earlier_summary?: string;
     prior_turns?: string[];
+    /** Temporary group context for this @ mention only. Not prior_turns and not stored. */
+    group_recent?: Array<{ speaker: string; text: string }>;
+    /** The message this @ reply was pointing at, if parent_id was present. */
+    replied_to?: { speaker: string; text: string };
+    /** Redacted reason when group history could not be loaded. Ingress still proceeds. */
+    group_history_error?: "feishu_group_history_permission" | "feishu_group_history_unavailable";
   };
 };
 
@@ -79,6 +85,8 @@ export type ParsedFeishuMessage = {
   mentionedBot: boolean;
   rootId?: string;
   parentId?: string;
+  /** Topic/thread id when the inbound event includes one. v1 list still uses the chat container. */
+  threadId?: string;
   tenantKey?: string;
   /** Present only when the inbound event includes a display name. Never an ID. */
   senderName?: string;

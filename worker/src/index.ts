@@ -4,7 +4,6 @@ import type { Env } from "./env";
 import { handleFeishuEventsRequest } from "./feishu/ingress";
 import { describeFeishuIngress } from "./feishu/readiness";
 import { feishuEgressLive, grokDispatchLive } from "./lib/egress";
-import { liveWindowOpen } from "./lib/live-window";
 import { safeJsonForLog } from "./lib/redact";
 import { authorizeBearer, jsonResponse } from "./http/auth";
 import { buildMcpServer } from "./mcp/create-mcp-server";
@@ -40,7 +39,7 @@ export default {
         masterDryRun: config.masterDryRun,
         grok_dispatch_live: grokDispatchLive(config),
         feishu_egress_live: feishuEgressLive(config),
-        live_window_open: liveWindowOpen(config.liveUntilMs, Date.now()),
+        live_window_open: true, // deprecated; time window removed, always true, not a gate
         feishu_crypto_ingress: describeFeishuIngress(config),
         feishu_app_secret_present: Boolean(config.bindings[0]?.feishuAppSecret),
         pilot_synthetic_ingress_enabled: config.enablePilotSyntheticIngress,

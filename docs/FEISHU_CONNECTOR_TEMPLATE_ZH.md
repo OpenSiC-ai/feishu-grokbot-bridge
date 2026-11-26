@@ -55,7 +55,7 @@ mcp:
   path: /mcp
   bearer_secret_name: RELAY_MCP_HTTP_BEARER
   tool: feishu_send_reply
-  # 另有 feishu_send_direct；按显示名查通讯录与按已加入群名解析已在此版本，见 docs/STAGE_FEISHU_CHAT_ZH.md
+  # 另有 feishu_send_direct；按名解析已在此版本。从当前飞书对话向另一会话主动发信的规则、以及群 @ 临时近期上下文均尚未部署，见 docs/STAGE_FEISHU_CHAT_ZH.md
 ```
 
 ## 字段怎么用

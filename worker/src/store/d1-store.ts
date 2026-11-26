@@ -1,5 +1,5 @@
 import { directHourBucket } from "../lib/id";
-import type { KnownDirectTarget } from "../relay/direct-target";
+import type { KnownDirectTarget, OpenInboundConversation } from "../relay/direct-target";
 import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
 import type { DirectOutboundClaim, DirectOutboundRecord, OutboundClaim, RelayStore } from "./relay-store";
 
@@ -345,15 +345,23 @@ export class D1RelayStore implements RelayStore {
   }
 
   async hasOpenInboundCapability(bindingId: string, nowMs: number): Promise<boolean> {
-    const row = await this.db
+    return (await this.listOpenInboundConversations(bindingId, nowMs)).length > 0;
+  }
+
+  async listOpenInboundConversations(bindingId: string, nowMs: number): Promise<OpenInboundConversation[]> {
+    const result = await this.db
       .prepare(
-        `SELECT capability_token FROM capabilities
-         WHERE binding_id = ? AND reply_completed = 0 AND expires_at_ms > ?
-         LIMIT 1`
+        `SELECT chat_id, chat_kind, sender_open_id FROM capabilities
+         WHERE binding_id = ? AND reply_completed = 0 AND expires_at_ms > ?`
       )
       .bind(bindingId, nowMs)
-      .first();
-    return Boolean(row);
+      .all();
+    const rows = (result.results ?? []) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      chatId: String(row.chat_id),
+      chatKind: row.chat_kind === "p2p" ? "p2p" : "group",
+      senderOpenId: String(row.sender_open_id),
+    }));
   }
 
   async tryClaimDirectOutbound(record: DirectOutboundRecord): Promise<DirectOutboundClaim> {

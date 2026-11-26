@@ -77,6 +77,7 @@ export function parseImMessageReceiveV1(data: unknown, botOpenId: string): Parse
       mentionedBot,
       rootId: message.root_id || undefined,
       parentId: message.parent_id || undefined,
+      threadId: message.thread_id || undefined,
       senderName: optionalDisplayName(event.sender?.name),
       chatName: optionalDisplayName(message.chat_name ?? message.name),
     },

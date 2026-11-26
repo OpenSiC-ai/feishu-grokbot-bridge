@@ -47,6 +47,29 @@ export type ResolvedDirectTarget = {
   chatId?: string;
 };
 
+export type OpenInboundConversation = {
+  chatId: string;
+  chatKind: ChatKind;
+  senderOpenId: string;
+};
+
+/** 唯一命中是否就是某条未完成入站 capability 的当前对话：同一 chat_id，或同一 p2p 对手。 */
+export function targetMatchesOpenInbound(
+  target: ResolvedDirectTarget,
+  open: OpenInboundConversation[]
+): boolean {
+  return open.some((ctx) => {
+    if (target.chatId && target.chatId === ctx.chatId) return true;
+    if (target.receiveIdType === "chat_id" && target.receiveId === ctx.chatId) return true;
+    return (
+      ctx.chatKind === "p2p" &&
+      target.kind === "p2p" &&
+      target.receiveIdType === "open_id" &&
+      target.receiveId === ctx.senderOpenId
+    );
+  });
+}
+
 export type ResolveDirectTargetResult =
   | { ok: true; target: ResolvedDirectTarget }
   | { ok: false; error: "target_required" | "target_not_found" | "target_ambiguous" | "target_invalid" };

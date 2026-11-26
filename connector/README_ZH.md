@@ -61,9 +61,9 @@ npx wrangler d1 execute <你的库名> --remote --file=schema/0001_relay_schema.
 然后在 Cloudflare 控制台把这个库绑到已经存在的脚本上，绑定名必须是 `RELAY_DB`。对 D1 执行 SQL 本身不调用 Worker；绑定这个名字必须等脚本存在。
 
 6. 仍然在脚本存在之后，用 `npx wrangler secret put <名字>` 写入 `RELAY_MCP_HTTP_BEARER`，以及连接器里每个 `secret_env` 指向的名字。命令会提示输入。不要把值放在命令后面。Grok MCP 连接里的 Bearer 与 `RELAY_MCP_HTTP_BEARER` 使用同一串。每个 binding 的 webhook URL 和 webhook Bearer 写入该 binding 自己的 Secret 名。
-7. 以后改代码用 `bash tools/deploy-worker.sh pilot-update worker/index.js`。它 GET settings，再 `POST .../versions?bindings_inherit=strict`，继承每一个已有名字，包括 `RELAY_DB` 和 Secret。不要再用 init。可选明文只有 `RELAY_LIVE_UNTIL_MS` 和 `RELAY_BINDINGS_JSON`。不要把 Secret 值放进这两个变量。发送开关在你明确改掉之前保持第 4 步的关闭值。
+7. 以后改代码用 `bash tools/deploy-worker.sh pilot-update worker/index.js`。它 GET settings，再 `POST .../versions?bindings_inherit=strict`，继承每一个已有名字，包括 `RELAY_DB` 和 Secret。不要再用 init。可选明文只有 `RELAY_LIVE_UNTIL_MS` 和 `RELAY_BINDINGS_JSON`。不要把 Secret 值放进这两个变量。`RELAY_LIVE_UNTIL_MS` 是遗留项，Worker 不再用它门控。发送开关在你明确改掉之前保持第 4 步的关闭值。
 8. 把飞书请求地址设为 `https://<你的域名>/feishu/<binding_id>/events`。把既有 Bot 的 MCP 指到 `https://<你的域名>/mcp`，Bearer 用第 6 步那一串。
-9. 要开真实派发或飞书出站，必须另设还没到期的 13 位毫秒 `RELAY_LIVE_UNTIL_MS`，并单独打开对应开关。缺截止时间不会发请求。
+9. 要开真实派发或飞书出站，把 `RELAY_DRY_RUN` 设为 `false`，并单独打开对应开关。时间窗口门控已移除；不必再设 `RELAY_LIVE_UNTIL_MS`，现网若仍写着该值也不会再据此关窗。
 
 初始化没做完时不要打开这些开关。这次没有创建脚本，没有上传，没有读取 Secret。首次 PUT 的真实结果，包括平台默认日志，都还没验证。mock 不能代替那一次调用。
 

@@ -1,5 +1,5 @@
 import type { BindingConfig } from "../config";
-import { liveWindowOpen, type LiveUntilMs } from "../lib/live-window";
+import type { LiveUntilMs } from "../lib/live-window";
 import { feishuOrigin, fetchTenantToken, fetchWithTimeout } from "./tenant";
 
 /**
@@ -18,9 +18,11 @@ export type ReactionCallDeps = {
   fetchImpl?: typeof fetch;
   tokenTimeoutMs?: number;
   timeoutMs?: number;
+  /** Ignored. Time-window gating has been removed. */
   liveUntilMs?: LiveUntilMs;
   nowMs?: () => number;
   /** Cleanup of the receipt emoji may run after the reply window has closed. */
+  /** Ignored. Kept for call-site compatibility; the window no longer closes. */
   ignoreClosedWindow?: boolean;
 };
 
@@ -89,10 +91,6 @@ async function callReaction(
   call: { method: "POST" | "DELETE"; reactionId?: string }
 ): Promise<{ ok: true; payload?: unknown; result: ReactionCallResult } | { ok: false; result: ReactionCallResult }> {
   if (!deps.egressLive) return { ok: false, result: { ok: false, error: "feishu_egress_disabled" } };
-  const windowOpen = deps.ignoreClosedWindow || liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now());
-  if (!windowOpen) {
-    return { ok: false, result: { ok: false, error: "live_window_closed" } };
-  }
   const origin = feishuOrigin(binding.feishuDomain);
   const secret = binding.feishuAppSecret?.trim() ?? "";
   if (!origin || !APP_ID_RE.test(binding.feishuAppId) || secret.length < 8) {
@@ -105,9 +103,6 @@ async function callReaction(
   const fetchImpl = deps.fetchImpl ?? fetch;
   const token = await fetchTenantToken(fetchImpl, origin, binding.feishuAppId, secret, deps.tokenTimeoutMs ?? 4_000);
   if (!token.ok) return { ok: false, result: { ok: false, error: "feishu_token_failed" } };
-  if (!deps.ignoreClosedWindow && !liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
-    return { ok: false, result: { ok: false, error: "live_window_closed" } };
-  }
 
   const suffix = call.reactionId ? `/${encodeURIComponent(call.reactionId)}` : "";
   const url = `${origin}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions${suffix}`;

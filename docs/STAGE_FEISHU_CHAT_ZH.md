@@ -12,9 +12,9 @@ Aaron 在 2026-11-22 23:53 把当前阶段收成这一句：在飞书里跟机�
 - `message.prior_turns` 只带同一 binding、同一群或单聊、同一线程根、同一发送人的更早轮次。封包 JSON 把 `relay_capability` 和 `correlation_id` 放在最前。原文历史最多 12 轮、合计 6000 字；更早的轮次收成最多 400 字的 `message.earlier_summary`，不调用模型。
 - `feishu_send_reply` 认 `relay_capability` 和 `text`。`text` 里的 Markdown 会按飞书富文本发出。图片可以写在正文里，或放在可选的 `images`。调用方不能另给 `chat_id`、`open_id` 或 `bot_id`。
 - 同一条入站和同一次 capability 会去重。飞书结果不明时不盲重试。
-- `RELAY_DRY_RUN=true`，或两个 live 开关关闭，或 `RELAY_LIVE_UNTIL_MS` 缺失、非法、已到点，都不会发真实请求。到点是「现在小于截止时间」才开，刚好相等算关。
+- `RELAY_DRY_RUN=true`，或 `RELAY_GROK_DISPATCH_LIVE` / `RELAY_FEISHU_EGRESS_LIVE` 关闭，都不会发真实请求。时间窗口门控已移除，不再看 `RELAY_LIVE_UNTIL_MS`；缺值、非法、已到期或写成 2100 都不会关窗。运营只以这四个开关为准（含 `ENABLE_PILOT_SYNTHETIC_INGRESS`）。
 
-这些开关现在都是关的，截止时间已过。本代理没有改生产，也没有发消息。
+是否发真实请求只看四个开关，不再用截止时间关窗。本文件不代替现网开关实况。本代理没有改生产，也没有发消息。
 
 ## 例程和原生 Grok 对话差在哪里
 
@@ -58,9 +58,9 @@ message.text 为空时不要调用工具。工具返回失败，或结果不明�
 
 1. 父会话把上面的 Instruction 写进现有 webhook 例程。先用例程自己的 Test，输入一条不含真实 Secret 的假 JSON，确认它调用的是 `feishu_send_reply`，且参数里没有 `chat_id`。Test 可能产生真实运行，所以这一步仍要等授权。
 2. 确认生产 Worker 就是已验模块 `7e3a5885…`，而不是更老的脚本。若不是，先在出站仍关闭时换上这个模块。不要为这一阶段再改模块。
-3. 显式打开，而不是删掉截止时间。Aaron 给出一个具体的结束时刻，写成 13 位毫秒 `RELAY_LIVE_UNTIL_MS`。不要默认加 9 小时。同时只把 `RELAY_DRY_RUN` 设为 `false`，`RELAY_GROK_DISPATCH_LIVE` 和 `RELAY_FEISHU_EGRESS_LIVE` 设为 `true`，`ENABLE_PILOT_SYNTHETIC_INGRESS` 保持 `false`。四个值缺一，真实回复都不会发出。
+3. 显式打开四个开关即可，不必再设截止时间。把 `RELAY_DRY_RUN` 设为 `false`，`RELAY_GROK_DISPATCH_LIVE` 和 `RELAY_FEISHU_EGRESS_LIVE` 设为 `true`，`ENABLE_PILOT_SYNTHETIC_INGRESS` 保持 `false`。四个值缺一，真实回复都不会发出。现网若仍写着 `RELAY_LIVE_UNTIL_MS` 也不会再据此关窗。
 4. 范围就是这个绑定上的飞书单聊，以及群里 @ 到这个机器人。没有 @ 的群消息继续不派发。没有 Aaron 的飞书 open_id 记录，这一轮不加发送人白名单，避免读线上数据或改模块。
-5. 紧急关闭不需要新部署：把 `RELAY_DRY_RUN` 设回 `true`，两个 live 开关设回 `false`。或者把 `RELAY_LIVE_UNTIL_MS` 改成现在或过去的 13 位毫秒，到点即关。不要删掉这个变量。
+5. 紧急关闭不需要新部署：把 `RELAY_DRY_RUN` 设回 `true`，两个 live 开关设回 `false`。不要再靠改 `RELAY_LIVE_UNTIL_MS` 关窗，这个变量已不再门控。
 6. 验收看 Aaron 自己在飞书里连续多轮说话，回复回到原单聊或原群 @，内容不是固定回执。Worker 不会保存飞书界面全文。
 
 不做的事：不新增 Bot、账号、日志；不读生产 Secret；不联系蒋思橙；不在这一轮部署或发送。
@@ -71,7 +71,7 @@ message.text 为空时不要调用工具。工具返回失败，或结果不明�
 
 飞书返回 `code` 为 0 时，从 `data.reaction_id` 读取表情 id，也接受数字、JSON 字符串，以及 `reactionId` / `message_reaction` 这类常见位置。拿到非空 id 就保存并用于删除，不再因为超过 128 字或含有 `[A-Za-z0-9_-]` 以外的字符而丢掉。空白、控制字符和会拆开 URL 的 `/ \ ? #` 仍不使用，最长 2048。解析不到时状态仍是 `uncertain` / `reaction_id_missing`，日志只记 id 长度、类型、是否含上述字符集以外的字符，以及 `data` 的字段名，不记令牌和响应正文。
 
-这个表情不是完成标记。需要的普通权限是「发送、删除消息表情回复」`im:message.reactions:write_only`。权限满足其一即可，但本项目不要开通更宽的 `im:message`。不需要新 Secret。发信仍用 `im:message:send_as_bot`。上线这一行为前要先执行仓库里的 `worker/migrations/0003_thinking_reaction.sql`，本次没有对生产 D1 执行。不要加 `im:message.group_msg`。
+这个表情不是完成标记。需要的普通权限是「发送、删除消息表情回复」`im:message.reactions:write_only`。权限满足其一即可，但本项目不要开通更宽的 `im:message`。不需要新 Secret。发信仍用 `im:message:send_as_bot`。上线这一行为前要先执行仓库里的 `worker/migrations/0003_thinking_reaction.sql`，本次没有对生产 D1 执行。表情回执本身不需要 `im:message.group_msg`；该权限只用于上面「群 @ 时的临时近期上下文」，且须与 `im:message:readonly` 一并开通并发布，不要改开更宽的 `im:message`。
 
 ## Markdown 和图片
 
@@ -83,15 +83,31 @@ message.text 为空时不要调用工具。工具返回失败，或结果不明�
 
 还没覆盖：Grok 自己生成、但没有放进 `feishu_send_reply` 的图片字节；视频和文件；飞书卡片；@ 人；分辨率超限要等飞书拒绝。离线测试不是飞书界面验收。
 
+## 群 @ 时的临时近期上下文（尚未部署）
+
+当群里有人 @ 到机器人时，这一轮派发可以临时拉取该群近期消息，以及入站事件带 `parent_id` 时被回复的那条，作为本轮上下文。单聊不拉。群里没有 @ 到机器人的消息仍是 `group_not_mentioned`，继续丢掉，且不写入 `prior_turns`。不会新增「订阅群内所有消息」事件。
+
+拉取用应用身份 `tenant_access_token`，接口见官方[获取会话历史消息](https://open.feishu.cn/document/server-docs/im-v1/message/list)和[获取指定消息的内容](https://open.feishu.cn/document/server-docs/im-v1/message/get)：
+
+- 近期历史：`GET /open-apis/im/v1/messages?container_id_type=chat&container_id={chat_id}&sort_type=ByCreateTimeDesc&page_size=20`。第一版只拉 1 页、最多 20 条，不无上限翻页。
+- 被回复的那条：若事件带 `parent_id`，再 `GET /open-apis/im/v1/messages/{message_id}`。
+- 机器人必须已在该群内。第一版按普通群会话拉取；事件若带 `thread_id` 会读到，但第一版不改用 `container_id_type=thread`，避免把话题拉取做复杂。
+
+这些内容只放进本轮派发封包的 `message.group_recent` 和 `message.replied_to`，有字符预算，不写进现有 `prior_turns` 会话库，也不 `appendTurn`。字段里优先用已返回的显示名；没有名字时用「发送人」「机器人」「群成员·xxxx」这类去敏角色标记，不编造姓名，也不把原始 `open_id` / `chat_id` / `message_id` 放进这两个字段。已撤回或删除的消息会跳过。当前这条 @ 的正文只留在 `message.text`，不在 `group_recent` 里再重复一遍。
+
+权限不足、机器人不在群、或接口失败时，入站仍按原逻辑派发 `message.text` 和 `prior_turns`，并带上可观察的去敏错误 `feishu_group_history_permission` 或 `feishu_group_history_unavailable`。不回传 token、群名单或消息全文日志。
+
+要在飞书里用上这条路径，需要开通并发布：`im:message:readonly`（获取消息）和 `im:message.group_msg`（获取群组中所有消息）。不要开通更宽的、含发送能力的 `im:message`，也不要开批量发送或 `contact:user:search`。本仓库已实现，但尚未部署；离线测试通过不等于飞书可见验收。
+
 ## 主动发送
 
-MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会话加绑定白名单的主动发信已随生产模块 v36 换上；「按显示名查通讯录」已包含在生产模块 v37 中，但仍尚未飞书可见验收。本节再增加的「按机器人已加入群的显示名解析」已包含在此版本模块中，但仍尚未飞书可见验收。离线测试通过不等于飞书验收。
+MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会话加绑定白名单的主动发信已随生产模块 v36 换上；「按显示名查通讯录」已包含在生产模块 v37 中；按机器人已加入群的显示名解析已包含在生产模块 v38 中（飞书可见验收已通过）。本节再增加的规则是：从飞书当前对话发起时，只要 `target` 唯一命中的是另一个人或另一个群，也可以 `feishu_send_direct`。该交叉会话规则只存在于当前仓库，尚未部署。离线测试通过不等于飞书验收。
 
 `feishu_send_reply` 仍然只用于飞书入站叫醒的这一轮：必须带 `relay_capability`，目标是 capability 里的入站消息，走[回复消息](https://open.feishu.cn/document/server-docs/im-v1/message/reply)，同一 capability 只能成功出站一次。不要改这个语义，也不要改现有入站 webhook 例程的主路径。
 
-`feishu_send_direct` 用于没有本轮飞书入站时，由蒋思橙在 Grok 对话或一条不依赖飞书事件的例程里主动发消息。它走官方[发送消息](https://open.feishu.cn/document/server-docs/im-v1/message/create?lang=zh-CN)：`POST /open-apis/im/v1/messages`。单聊的 `receive_id_type` 是 `open_id`，群是 `chat_id`，接收人标识只由服务端填入。发送权限仍只用已有的 `im:message:send_as_bot`。不要开通更宽的 `im:message`、群全量收消息、批量发送，也不要开通官方「搜索用户」所需的 `contact:user:search`，不要用手机号或邮箱查 ID。
+`feishu_send_direct` 用于主动发消息到试点绑定里的单聊或群，既可以从没有飞书入站的 Grok 对话发起，也可以在飞书里对机器人说话时，要求把一条消息发到另一个人或另一个群。它走官方[发送消息](https://open.feishu.cn/document/server-docs/im-v1/message/create?lang=zh-CN)：`POST /open-apis/im/v1/messages`。单聊的 `receive_id_type` 是 `open_id`，群是 `chat_id`，接收人标识只由服务端填入。发送权限仍只用已有的 `im:message:send_as_bot`。不要开通更宽的 `im:message`、群全量收消息、批量发送，也不要开通官方「搜索用户」所需的 `contact:user:search`，不要用手机号或邮箱查 ID。
 
-入参是必填 `text`、必填 `idempotency_key`，以及可选的 `format` / `images` / `target`。Markdown 和图片复用已有的出站逻辑。`idempotency_key` 会映射到飞书 `uuid`（1 小时去重），中继自己再按绑定做更长窗口幂等，同一 key 不会发出两条。调用方不能传 `chat_id`、`open_id`、`bot_id`、`message_id`、`union_id`、`user_id`、`receive_id`，这些 ID 也不能当作 `target`。应用可用范围改成全员，并不放宽调用方传入。本工具不依赖、不消费、不延长 `relay_capability`。若当前试点绑定上还有未完成回复的有效 capability（入站回复仍在进行），调用会被拒绝，应改用 `feishu_send_reply`。
+入参是必填 `text`、必填 `idempotency_key`，以及可选的 `format` / `images` / `target`。Markdown 和图片复用已有的出站逻辑。`idempotency_key` 会映射到飞书 `uuid`（1 小时去重），中继自己再按绑定做更长窗口幂等，同一 key 不会发出两条。调用方不能传 `chat_id`、`open_id`、`bot_id`、`message_id`、`union_id`、`user_id`、`receive_id`，这些 ID 也不能当作 `target`。应用可用范围改成全员，并不放宽调用方传入。本工具不依赖、不消费、不延长 `relay_capability`，成功发出后也不清除当前对话的回执；之后仍可对当前入站对话调用 `feishu_send_reply`。若当前试点绑定上还有未完成回复的有效 capability：省略 `target` 时仍返回 `use_feishu_send_reply`，不发；提供了 `target` 时先按现有顺序解析，解析失败（如 `target_not_found` / `target_ambiguous` / `target_invalid`，以及权限或扫描上限错误）仍返回原错误，不冒充成 `use_feishu_send_reply`。唯一命中若就是这条入站 capability 所属对话（同一 `chat_id`，或同一 p2p 对手），仍返回 `use_feishu_send_reply`，应改用 `feishu_send_reply`；唯一命中若是另一个人或另一个群，则允许发出。这条交叉会话规则尚未部署。
 
 ### 名字解析顺序（必须在服务端完成）
 
@@ -111,4 +127,4 @@ MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会
 
 已知会话在入站时写入耐久表，不依赖 15 分钟过期的 capability：单聊记下 `(binding_id, sender_open_id, chat_id, display_name)`，群在机器人已收到该群 @（因而已在群内）时记下 `(binding_id, chat_id, 显示名)`。飞书入站事件常常不含显示名；没有名字的已知会话仍可在「唯一可发目标」时省略 `target` 发送。白名单写在绑定配置的 `direct_allowlist` 里，别名对应的 ID 只能通过环境变量名引入（`open_id_env` / `chat_id_env`），不能把原始 ID 写进绑定文档，也不能由 MCP 调用方写入。现网如果还没有白名单项，解析按空白名单处理。
 
-出站仍受现有开关和 `RELAY_LIVE_UNTIL_MS` 约束（等于截止时刻算关闭）。另外每绑定每小时最多 10 条主动发送，并遵守官方同一用户 5 QPS。MCP bearer 不能证明是哪个 Grok Bot 在调用，所以目标解析必须在服务端完成，范围锁在 `pilot-jiang-sicheng`。此版本模块已含按名查通讯录与按已加入群名解析；列出已加入群所需权限须已开通并发布正式版后才会在飞书里生效。离线测试通过不等于飞书可见验收。
+出站只受四个运营开关约束，不再看 `RELAY_LIVE_UNTIL_MS`（缺值、过期或写成 2100 都不会关窗）。另外每绑定每小时最多 10 条主动发送，并遵守官方同一用户 5 QPS。MCP bearer 不能证明是哪个 Grok Bot 在调用，所以目标解析必须在服务端完成，范围锁在 `pilot-jiang-sicheng`。生产 v38 已含按名查通讯录与按已加入群名解析。从飞书当前对话向另一会话主动发信的规则尚未部署；离线测试通过不等于飞书可见验收。

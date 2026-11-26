@@ -208,7 +208,7 @@ describe("receipt reaction", () => {
     expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
   });
 
-  it("removes the reaction when the live window closes before the reply", async () => {
+  it("still replies when a leftover live-until deadline has passed", async () => {
     const { calls, fetchImpl } = installFetch();
     let now = 5_000;
     const store = new MemoryRelayStore();
@@ -222,8 +222,9 @@ describe("receipt reaction", () => {
     expect(inbound.action).toBe("dispatched");
     now = 10_000;
     const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
-    expect(answer.error).toBe("live_window_closed");
-    expect(replyPosts(calls)).toHaveLength(0);
+    expect(answer.ok).toBe(true);
+    expect(answer.error).toBeUndefined();
+    expect(replyPosts(calls)).toHaveLength(1);
     expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(1);
     expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
   });

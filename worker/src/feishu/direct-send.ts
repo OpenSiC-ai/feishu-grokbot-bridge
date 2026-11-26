@@ -1,5 +1,5 @@
 import type { BindingConfig } from "../config";
-import { liveWindowOpen, type LiveUntilMs } from "../lib/live-window";
+import type { LiveUntilMs } from "../lib/live-window";
 import { CHAT_ID_RE, OPEN_ID_RE, type ResolvedDirectTarget } from "../relay/direct-target";
 import { downloadPublicImage, uploadMessageImage } from "./image-transfer";
 import { applyUploadedImages, planOutboundReply, type ReplyFormat, type ReplyImageInput } from "./outbound-content";
@@ -11,6 +11,7 @@ export type FeishuDirectDeps = {
   fetchImpl?: typeof fetch;
   tokenTimeoutMs?: number;
   replyTimeoutMs?: number;
+  /** Ignored. Time-window gating has been removed. */
   liveUntilMs?: LiveUntilMs;
   nowMs?: () => number;
   /** Feishu dedups identical uuids for one hour. */
@@ -71,9 +72,6 @@ async function deliverFeishuDirect(
   if (!deps.egressLive) {
     return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled", storedText };
   }
-  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
-    return { ok: false, dryRun: false, error: "live_window_closed" };
-  }
   if (target.receiveIdType === "open_id" && !OPEN_ID_RE.test(target.receiveId)) {
     return { ok: false, dryRun: false, error: "feishu_direct_target_invalid" };
   }
@@ -92,15 +90,9 @@ async function deliverFeishuDirect(
   const tokenTimeout = deps.tokenTimeoutMs ?? 4_000;
   const replyTimeout = deps.replyTimeoutMs ?? 8_000;
 
-  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
-    return { ok: false, dryRun: false, error: "live_window_closed" };
-  }
   const token = await fetchTenantToken(fetchImpl, origin, binding.feishuAppId, secret, tokenTimeout);
   if (!token.ok) return { ok: false, dryRun: false, error: "feishu_token_failed" };
 
-  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
-    return { ok: false, dryRun: false, error: "live_window_closed" };
-  }
   const uuid = (await sha256Hex(deps.uuidMaterial)).slice(0, 50);
   const sendUrl = `${origin}/open-apis/im/v1/messages?receive_id_type=${encodeURIComponent(target.receiveIdType)}`;
   let response: Response;

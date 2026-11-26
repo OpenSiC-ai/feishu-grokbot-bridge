@@ -1,5 +1,5 @@
 import { directHourBucket } from "../lib/id";
-import type { KnownDirectTarget } from "../relay/direct-target";
+import type { KnownDirectTarget, OpenInboundConversation } from "../relay/direct-target";
 import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
 import type { DirectOutboundClaim, DirectOutboundRecord, OutboundClaim, RelayStore } from "./relay-store";
 
@@ -174,10 +174,17 @@ export class MemoryRelayStore implements RelayStore {
   }
 
   async hasOpenInboundCapability(bindingId: string, nowMs: number): Promise<boolean> {
+    return (await this.listOpenInboundConversations(bindingId, nowMs)).length > 0;
+  }
+
+  async listOpenInboundConversations(bindingId: string, nowMs: number): Promise<OpenInboundConversation[]> {
+    const open: OpenInboundConversation[] = [];
     for (const ctx of this.capabilities.values()) {
-      if (ctx.bindingId === bindingId && !ctx.replyCompleted && ctx.expiresAtMs > nowMs) return true;
+      if (ctx.bindingId === bindingId && !ctx.replyCompleted && ctx.expiresAtMs > nowMs) {
+        open.push({ chatId: ctx.chatId, chatKind: ctx.chatKind, senderOpenId: ctx.senderOpenId });
+      }
     }
-    return false;
+    return open;
   }
 
   async tryClaimDirectOutbound(record: DirectOutboundRecord): Promise<DirectOutboundClaim> {

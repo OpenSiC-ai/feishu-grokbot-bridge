@@ -71,11 +71,17 @@ export function buildGrokDispatchBody(args: {
   mentionedBot: boolean;
   text: string;
   priorTurns: string[];
+  groupRecent?: GrokWebhookDispatchBody["message"]["group_recent"];
+  repliedTo?: GrokWebhookDispatchBody["message"]["replied_to"];
+  groupHistoryError?: GrokWebhookDispatchBody["message"]["group_history_error"];
 }): GrokWebhookDispatchBody {
   const history = boundDispatchHistory(args.priorTurns);
   const message: GrokWebhookDispatchBody["message"] = { text: args.text };
   if (history.earlier_summary) message.earlier_summary = history.earlier_summary;
   if (history.prior_turns) message.prior_turns = history.prior_turns;
+  if (args.groupRecent?.length) message.group_recent = args.groupRecent;
+  if (args.repliedTo) message.replied_to = args.repliedTo;
+  if (args.groupHistoryError) message.group_history_error = args.groupHistoryError;
   return {
     relay_capability: args.capabilityToken,
     correlation_id: args.correlationId,

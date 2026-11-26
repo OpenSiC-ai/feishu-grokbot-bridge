@@ -4,7 +4,7 @@
 
 ## 一对现有 Grok Bot
 
-一个 `binding_id` 对一个已经存在的 Grok Bot 例程，再对一个飞书应用。Worker 把飞书消息 POST 到该例程的 webhook，MCP 工具 `feishu_send_reply` 收 `relay_capability` 和 `text`，也可以带 Markdown 和 `images`。不能改传 `chat_id`、`open_id` 或 `bot_id`。另外有 `feishu_send_direct`（主动发送，只认显示名或别名，不消费 capability；此版本已含按显示名查通讯录与按已加入群名解析，见 `docs/STAGE_FEISHU_CHAT_ZH.md`）。这里不调用 xAI 模型 API。上下文是 Worker 按 binding、会话、线程根消息和发送人分开保存的历史，随 webhook 交给既有例程。
+一个 `binding_id` 对一个已经存在的 Grok Bot 例程，再对一个飞书应用。Worker 把飞书消息 POST 到该例程的 webhook，MCP 工具 `feishu_send_reply` 收 `relay_capability` 和 `text`，也可以带 Markdown 和 `images`。不能改传 `chat_id`、`open_id` 或 `bot_id`。另外有 `feishu_send_direct`（主动发送，只认显示名或别名，不消费 capability；此版本已含按显示名查通讯录与按已加入群名解析。从飞书当前对话向另一会话主动发信的规则尚未部署，见 `docs/STAGE_FEISHU_CHAT_ZH.md`）。群里 @ 到机器人时，仓库里另有尚未部署的本轮临时群上下文（`message.group_recent` / `message.replied_to`），不写入长期 `prior_turns`，也不订阅群全量消息，见 `docs/STAGE_FEISHU_CHAT_ZH.md`。这里不调用 xAI 模型 API。上下文是 Worker 按 binding、会话、线程根消息和发送人分开保存的历史，随 webhook 交给既有例程。
 
 ## 文件
 
@@ -20,9 +20,9 @@ node connector/drill-install.mjs
 
 两条都应成功。演练会拒绝把 `app_secret` 直接写进文件。`secret_env` 里只能是环境变量名。
 
-当前试点 Worker 仍是原来那组绑定，不因为示例里的第二条就自动多出 Secret。`RELAY_BINDINGS_JSON` 未设置时，线上行为还是原来的单条 `PILOT_*` 绑定。`connector/deploy-worker.sh pilot-update` 会继承 GET settings 返回的每一个名字，不再按写死的 18 项名单删除多出来的绑定。只有 `RELAY_LIVE_UNTIL_MS` 和 `RELAY_BINDINGS_JSON` 可以额外写成明文。`init` 是另一条命令，给新 Worker 写安全默认值，不复制试点名单，也不写入 Secret 值。那一步没有在生产做过。
+当前试点 Worker 仍是原来那组绑定，不因为示例里的第二条就自动多出 Secret。`RELAY_BINDINGS_JSON` 未设置时，线上行为还是原来的单条 `PILOT_*` 绑定。`connector/deploy-worker.sh pilot-update` 会继承 GET settings 返回的每一个名字，不再按写死的 18 项名单删除多出来的绑定。只有 `RELAY_LIVE_UNTIL_MS` 和 `RELAY_BINDINGS_JSON` 可以额外写成明文。`RELAY_LIVE_UNTIL_MS` 只是遗留明文，Worker 不再用它门控。`init` 是另一条命令，给新 Worker 写安全默认值，不复制试点名单，也不写入 Secret 值。那一步没有在生产做过。
 
-真实派发和飞书出站还要有将来的 13 位毫秒截止时间 `RELAY_LIVE_UNTIL_MS`。缺这个值、写错或已到期，即使 live 开关为 true 也不会发请求。默认 `RELAY_DRY_RUN=true` 时本来就不发。
+真实派发和飞书出站只看四个开关：`RELAY_DRY_RUN`、`RELAY_GROK_DISPATCH_LIVE`、`RELAY_FEISHU_EGRESS_LIVE`、`ENABLE_PILOT_SYNTHETIC_INGRESS`。时间窗口门控已移除；`RELAY_LIVE_UNTIL_MS` 即使仍在 settings 里（缺值、写错、已到期或写成 2100）也不再关窗。默认 `RELAY_DRY_RUN=true` 时本来就不发。
 
 ## 本次离线结果
 

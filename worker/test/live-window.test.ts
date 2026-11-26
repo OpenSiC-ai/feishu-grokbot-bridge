@@ -48,21 +48,28 @@ function ctx(now: number): RelayContext {
   };
 }
 
-describe("live window", () => {
-  it("rejects missing and illegal deadlines", () => {
+describe("live window removed", () => {
+  it("parses leftover env but never uses it as a gate", () => {
     expect(parseLiveUntil(undefined)).toBeNull();
     expect(parseLiveUntil("")).toBeNull();
     expect(parseLiveUntil("true")).toBeNull();
     expect(parseLiveUntil("4102444800")).toBeNull();
     expect(parseLiveUntil("2026-11-22T14:53:05+08:00")).toBeNull();
-    expect(liveWindowOpen(null, Date.now())).toBe(false);
-    expect(liveWindowOpen(UNTIL, UNTIL)).toBe(false);
-    expect(liveWindowOpen(UNTIL, UNTIL - 1)).toBe(true);
+    expect(parseLiveUntil("4102444800000")).toBe(UNTIL);
+    expect(liveWindowOpen(null, Date.now())).toBe(true);
+    expect(liveWindowOpen(UNTIL, UNTIL)).toBe(true);
+    expect(liveWindowOpen(UNTIL, UNTIL + 1)).toBe(true);
+    expect(liveWindowOpen(1_000, 5_000)).toBe(true);
+    expect(liveWindowOpen(undefined, Date.now())).toBe(true);
   });
 
-  it("does not dispatch or fetch when the deadline is missing or past", async () => {
+  it("still dispatches when a leftover deadline is missing or past", async () => {
     for (const liveUntilMs of [null, 1_000]) {
-      const fetchImpl = vi.fn(async () => new Response("ok", { status: 200 }));
+      const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("grok.example")) return new Response("ok", { status: 200 });
+        throw new Error(`unexpected ${url}`);
+      });
       const orch = new RelayOrchestrator({
         config: config({ liveUntilMs }),
         store: new MemoryRelayStore(),
@@ -77,15 +84,23 @@ describe("live window", () => {
         text: String(UNTIL),
         mentionedBot: false,
       });
-      expect(result).toMatchObject({ action: "skipped", detail: "live_window_closed" });
-      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ action: "dispatched" });
+      expect(result.detail).not.toBe("live_window_closed");
+      expect(fetchImpl).toHaveBeenCalled();
     }
   });
 
-  it("stops before the Feishu reply when the clock crosses the deadline", async () => {
+  it("still replies after a leftover deadline would have expired", async () => {
     let now = UNTIL - 5_000;
-    const fetchImpl = vi.fn(async () => {
-      throw new Error("fetch");
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("tenant_access_token")) {
+        return Response.json({ code: 0, tenant_access_token: "t-test", expire: 7200 });
+      }
+      if (url.includes("/reply")) {
+        return Response.json({ code: 0, data: { message_id: "om_windowreply01" } });
+      }
+      throw new Error(`unexpected ${url}`);
     });
     const store = new MemoryRelayStore();
     await store.putContext(ctx(now));
@@ -100,11 +115,12 @@ describe("live window", () => {
       },
     });
     const result = await orch.completeFeishuReply({ capabilityToken: "rcap_window", text: "reply" });
-    expect(result.error).toBe("live_window_closed");
-    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(result.ok).toBe(true);
+    expect(result.error).toBeUndefined();
+    expect(fetchImpl).toHaveBeenCalled();
   });
 
-  it("keeps dry-run from fetching even when a deadline is open", async () => {
+  it("keeps dry-run from fetching even when a leftover deadline is present", async () => {
     const fetchImpl = vi.fn(async () => new Response("ok", { status: 200 }));
     const orch = new RelayOrchestrator({
       config: config({ masterDryRun: true, liveUntilMs: UNTIL }),
