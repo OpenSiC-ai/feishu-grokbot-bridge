@@ -4,7 +4,7 @@
 
 ## 一对现有 Grok Bot
 
-一个 `binding_id` 对一个已经存在的 Grok Bot 例程，再对一个飞书应用。Worker 把飞书消息 POST 到该例程的 webhook，MCP 工具 `feishu_send_reply` 收 `relay_capability` 和 `text`，也可以带 Markdown 和 `images`。不能改传 `chat_id`、`open_id` 或 `bot_id`。另外有 `feishu_send_direct`（主动发送，只认显示名或别名，不消费 capability；此版本已含按显示名查通讯录，见 `docs/STAGE_FEISHU_CHAT_ZH.md`）。这里不调用 xAI 模型 API。上下文是 Worker 按 binding、会话、线程根消息和发送人分开保存的历史，随 webhook 交给既有例程。
+一个 `binding_id` 对一个已经存在的 Grok Bot 例程，再对一个飞书应用。Worker 把飞书消息 POST 到该例程的 webhook，MCP 工具 `feishu_send_reply` 收 `relay_capability` 和 `text`，也可以带 Markdown 和 `images`。不能改传 `chat_id`、`open_id` 或 `bot_id`。另外有 `feishu_send_direct`（主动发送，只认显示名或别名，不消费 capability；此版本已含按显示名查通讯录与按已加入群名解析，见 `docs/STAGE_FEISHU_CHAT_ZH.md`）。这里不调用 xAI 模型 API。上下文是 Worker 按 binding、会话、线程根消息和发送人分开保存的历史，随 webhook 交给既有例程。
 
 ## 文件
 

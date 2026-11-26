@@ -85,7 +85,7 @@ message.text 为空时不要调用工具。工具返回失败，或结果不明�
 
 ## 主动发送
 
-MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会话加绑定白名单的主动发信已随生产模块 v36 换上；本节后半的「按显示名查通讯录」已包含在此版本模块中，但仍尚未飞书可见验收。离线测试通过不等于飞书验收。
+MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会话加绑定白名单的主动发信已随生产模块 v36 换上；「按显示名查通讯录」已包含在生产模块 v37 中，但仍尚未飞书可见验收。本节再增加的「按机器人已加入群的显示名解析」已包含在此版本模块中，但仍尚未飞书可见验收。离线测试通过不等于飞书验收。
 
 `feishu_send_reply` 仍然只用于飞书入站叫醒的这一轮：必须带 `relay_capability`，目标是 capability 里的入站消息，走[回复消息](https://open.feishu.cn/document/server-docs/im-v1/message/reply)，同一 capability 只能成功出站一次。不要改这个语义，也不要改现有入站 webhook 例程的主路径。
 
@@ -97,14 +97,18 @@ MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会
 
 `target` 只能是显示名或绑定白名单里的别名。匹配前会做 Unicode NFC、去掉首尾空格、把连续空白收成一个空格，再按 `en-US` 大小写不敏感比较，必须整词唯一匹配，不做前缀或模糊搜索。
 
-1. 省略 `target`：行为与原先相同。仅当该试点绑定 `pilot-jiang-sicheng` 的已知会话与白名单合并去重后恰好 1 个可发目标才发送；否则返回 `target_required`。禁止因为省略名字而去通讯录里挑一个人。
-2. 提供了 `target`：先按上述规则对已知会话和白名单做唯一匹配。已唯一命中就用它，不再查通讯录。对上多个（`target_ambiguous`）仍失败关闭，不会转通讯录再挑一个。`target` 看起来像飞书 ID 时返回 `target_invalid`，也不查通讯录。
-3. 仅当提供了 `target` 且已知会话加白名单是 `target_not_found` 时，才用应用身份（`tenant_access_token`，不用 `user_access_token`）在通讯录权限范围内按显示名查找。
+1. 省略 `target`：行为与原先相同。仅当该试点绑定 `pilot-jiang-sicheng` 的已知会话与白名单合并去重后恰好 1 个可发目标才发送；否则返回 `target_required`。禁止因为省略名字而去通讯录或已加入群里挑一个目标。
+2. 提供了 `target`：先按上述规则对已知会话和白名单做唯一匹配。已唯一命中就用它，不再查通讯录，也不查已加入群。对上多个（`target_ambiguous`）仍失败关闭，不会转后续查找再挑一个。`target` 看起来像飞书 ID 时返回 `target_invalid`，也不查。
+3. 仅当提供了 `target` 且已知会话加白名单是 `target_not_found` 时，才用应用身份（`tenant_access_token`，不用 `user_access_token`）同时做两件事：按现有规则查通讯录（只解析单聊 `open_id`），以及按机器人已加入的群做整词唯一匹配（只解析群 `chat_id`）。两路都要跑完再合并：总共 0 个是 `target_not_found`；恰好 1 个才发送（人用 `receive_id_type=open_id`，群用 `chat_id`）；大于 1 个（两个群、两个人，或一个群加一个同名人）都是 `target_ambiguous`。不能先命中一路就停，从而漏掉另一路的歧义。
 
 通讯录查找（此版本已包含）不会调用官方「搜索用户」`GET /open-apis/search/v1/user`。流程是：`GET /open-apis/contact/v3/scopes?user_id_type=open_id` 取权限范围内的用户和部门；范围内直接列出的用户再 `GET /open-apis/contact/v3/users/:user_id` 取 `name` 以及接口在已有权限下返回的 `en_name`（需要 `contact:user.base:readonly`）；范围内的部门用 `GET /open-apis/contact/v3/users/find_by_department` 取直属用户，并用 `GET /open-apis/contact/v3/departments/:department_id/children?fetch_child=true` 按官方方法展开子部门。通讯录范围为全部成员时，scopes 只返回根部门下一级部门和根直属用户，必须递归才能覆盖全员；实现里还会尝试部门 `0`，若因范围不是全员而返回权限错误则忽略该次调用，继续处理 scopes 给出的部门。有部门数量、用户数量和请求次数上限，避免无限遍历；触达上限且尚未形成歧义时返回 `feishu_contact_scope_too_large`，不会把一次不完整扫描当成唯一命中。超大部门若拒绝 `fetch_child=true`（例如 43010），改为逐层拉取。
 
-名字对 `name` 和已返回的 `en_name` 做与 `target` 相同的规范化整词匹配。0 个仍是 `target_not_found`，多个是 `target_ambiguous`。通讯录只解析单聊 `open_id`，不会用来解析群 `chat_id`；群仍然只走已知群会话或白名单。查到的 `open_id` 只在服务端用于发送，不写进仓库或文档。缺少通讯录权限或范围不足时返回公开错误 `feishu_contact_permission` 或 `feishu_contact_scope_too_large`，不回传 token 或用户名单。scopes 里的用户组当前不会展开（可能需要额外权限，本实现不开新权限）。发送仍受飞书可用范围和 230013 / 230053 / 230035 约束。
+名字对 `name` 和已返回的 `en_name` 做与 `target` 相同的规范化整词匹配。0 个仍是 `target_not_found`，多个是 `target_ambiguous`。通讯录只解析单聊 `open_id`，不会用来解析群 `chat_id`。查到的 `open_id` 只在服务端用于发送，不写进仓库或文档。缺少通讯录权限或范围不足时返回公开错误 `feishu_contact_permission` 或 `feishu_contact_scope_too_large`，不回传 token 或用户名单。scopes 里的用户组当前不会展开（可能需要额外权限，本实现不开新权限）。发送仍受飞书可用范围和 230013 / 230053 / 230035 约束。
+
+按已加入群名解析（此版本已包含）使用官方[获取用户或机器人所在的群列表](https://open.feishu.cn/document/server-docs/group/chat/list?lang=zh-CN)：`GET /open-apis/im/v1/chats`，同样只用 `tenant_access_token`。官方说明该列表不含单聊（`p2p`）；实现里也不会把列表项当人来解。分页用 `sort_type=ByCreateTimeAsc`（官方默认，避免按活跃时间排序可能漏群）、`page_size=100`，并设页数和群数量上限；触达上限且尚未形成歧义时返回 `feishu_chat_list_too_large`，不会把不完整扫描当成唯一命中。匹配官方返回的 `name`；若响应里还带有已返回的 `i18n_names` 等国际化名称，也做同样的整词匹配，但不会为了英文名再调用「获取群信息」，也不臆造文档未给出的字段。已解散的群（`chat_status` 为 `dissolved` 或 `dissolved_save`）跳过。机器人不在该群里就解析不到，不要开通搜全租户群的权限。群解析成功并发送成功后，用调用方显示名把该群写入已知会话。
+
+列出已加入群需要单独权限。现有已开权限（`im:message:send_as_bot`、`im:message.reactions:write_only`、`im:resource`、`contact:contact.base:readonly`、`contact:user.base:readonly`）按官方文档不足。官方要求开启下列任一权限即可：`im:chat:readonly`（获取群组信息，推荐作为最小只读项）、`im:chat:read`（查看群信息）、`im:chat`（获取与更新群组信息，更宽，不要为了列表去开）、或历史权限 `im:chat.group_info:readonly`。本实现不擅自开通。权限不足时返回 `feishu_chat_list_permission`，不回传 token 或群名单。若通讯录已经唯一命中而群列表权限尚未开通，仍采用该通讯录命中，以免回退现有按人名能力；此时若通讯录也未命中，则返回 `feishu_chat_list_permission`，而不是假装群不存在。新权限需要在开发者后台开通，并发布正式版后才会在生产生效。
 
 已知会话在入站时写入耐久表，不依赖 15 分钟过期的 capability：单聊记下 `(binding_id, sender_open_id, chat_id, display_name)`，群在机器人已收到该群 @（因而已在群内）时记下 `(binding_id, chat_id, 显示名)`。飞书入站事件常常不含显示名；没有名字的已知会话仍可在「唯一可发目标」时省略 `target` 发送。白名单写在绑定配置的 `direct_allowlist` 里，别名对应的 ID 只能通过环境变量名引入（`open_id_env` / `chat_id_env`），不能把原始 ID 写进绑定文档，也不能由 MCP 调用方写入。现网如果还没有白名单项，解析按空白名单处理。
 
-出站仍受现有开关和 `RELAY_LIVE_UNTIL_MS` 约束（等于截止时刻算关闭）。另外每绑定每小时最多 10 条主动发送，并遵守官方同一用户 5 QPS。MCP bearer 不能证明是哪个 Grok Bot 在调用，所以目标解析必须在服务端完成，范围锁在 `pilot-jiang-sicheng`。此版本模块已含按名查通讯录；离线测试通过不等于飞书可见验收。
+出站仍受现有开关和 `RELAY_LIVE_UNTIL_MS` 约束（等于截止时刻算关闭）。另外每绑定每小时最多 10 条主动发送，并遵守官方同一用户 5 QPS。MCP bearer 不能证明是哪个 Grok Bot 在调用，所以目标解析必须在服务端完成，范围锁在 `pilot-jiang-sicheng`。此版本模块已含按名查通讯录与按已加入群名解析；列出已加入群所需权限须已开通并发布正式版后才会在飞书里生效。离线测试通过不等于飞书可见验收。

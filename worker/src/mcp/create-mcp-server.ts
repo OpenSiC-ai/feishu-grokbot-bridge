@@ -119,7 +119,7 @@ export function buildMcpServer(orchestrator: RelayOrchestrator): McpServer {
     "feishu_send_direct",
     {
       description:
-        "在没有本轮飞书入站时，主动发一条消息到试点绑定的单聊或群。只认显示名或别名，不能传 chat_id、open_id、bot_id 或 message_id。先在已知会话和白名单里做唯一匹配；只有提供了 target 且未命中时，服务端才在应用通讯录权限范围内按显示名做唯一匹配。若这次运行的输入里已有有效的 relay_capability，不要调用本工具，改用 feishu_send_reply。本工具不消费 capability。此版本已含通讯录按名解析；出站开关关闭时只会 dry-run。",
+        "在没有本轮飞书入站时，主动发一条消息到试点绑定的单聊或群。只认显示名或别名，不能传 chat_id、open_id、bot_id 或 message_id。先在已知会话和白名单里做唯一匹配；只有提供了 target 且未命中时，服务端才同时按通讯录人名和机器人已加入群的显示名做唯一匹配，两路合并后再决定，不能只命中一路就停。若这次运行的输入里已有有效的 relay_capability，不要调用本工具，改用 feishu_send_reply。本工具不消费 capability。此版本已含按已加入群名解析；出站开关关闭时只会 dry-run。",
       inputSchema: fromJsonSchema<{
         text: string;
         idempotency_key: string;

@@ -3,6 +3,8 @@ import { addThinkingReaction, deleteMessageReaction, type ReactionIdDiagnostic }
 import type { ReplyFormat, ReplyImageInput } from "../feishu/outbound-content";
 import { planOutboundReply } from "../feishu/outbound-content";
 import { lookupContactUserByName } from "../feishu/contact-lookup";
+import { lookupJoinedChatByName } from "../feishu/joined-chat-lookup";
+import { mergeContactAndJoinedChatLookups } from "./merge-direct-lookups";
 import { sendFeishuComposedDirect } from "../feishu/direct-send";
 import { sendFeishuComposedReply } from "../feishu/reply";
 import { buildGrokDispatchBody } from "../grok/dispatch-body";
@@ -327,9 +329,14 @@ export class RelayOrchestrator {
     if (resolved.ok) {
       target = resolved.target;
     } else if (resolved.error === "target_not_found" && typeof args.target === "string") {
-      const contact = await lookupContactUserByName(binding, args.target, { fetchImpl: this.deps.fetchImpl });
-      if (!contact.ok) return { ok: false, error: publicReplyError(contact.error) };
-      target = contact.target;
+      const lookupDeps = { fetchImpl: this.deps.fetchImpl };
+      const [contact, chats] = await Promise.all([
+        lookupContactUserByName(binding, args.target, lookupDeps),
+        lookupJoinedChatByName(binding, args.target, lookupDeps),
+      ]);
+      const merged = mergeContactAndJoinedChatLookups(contact, chats);
+      if (!merged.ok) return { ok: false, error: publicReplyError(merged.error) };
+      target = merged.target;
     } else {
       return { ok: false, error: resolved.error };
     }
@@ -616,6 +623,8 @@ const PUBLIC_REPLY_ERRORS = new Set([
   "unexpected_recipient_field",
   "feishu_contact_permission",
   "feishu_contact_scope_too_large",
+  "feishu_chat_list_permission",
+  "feishu_chat_list_too_large",
 ]);
 
 const REACTION_WAIT_MS = 8_000;

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { parseBindingsDocument } from "../src/config-bindings";
 import type { RelayConfig } from "../src/config";
 import { isFeishuContactLookupUrl } from "../src/feishu/contact-lookup";
+import { isFeishuJoinedChatListUrl } from "../src/feishu/joined-chat-lookup";
 import { parseImMessageReceiveV1 } from "../src/feishu/message-parse";
 import { forbiddenRecipientFields, resolveDirectTarget } from "../src/relay/direct-target";
 import { RelayOrchestrator } from "../src/relay/orchestrator";
@@ -18,6 +19,8 @@ const ALLOW_OPEN_ID = "ou_allowlisteduser001";
 const CONTACT_OPEN_ID = "ou_contactuser0000001";
 const CONTACT_OPEN_ID_B = "ou_contactuser0000002";
 const CONTACT_DEPT_ID = "od_deptlevelone00001";
+const JOINED_GROUP_ID = "oc_joinedgroupchat0001";
+const JOINED_GROUP_ID_B = "oc_joinedgroupchat0002";
 const IMAGE_URL = "https://images.example/pic.png";
 const IMAGE_KEY = "img_v3_abcdefghijklmnopqrst";
 const PNG = Uint8Array.from([
@@ -77,9 +80,27 @@ type ContactFixture = {
   getUser?: (openId: string) => unknown;
 };
 
-function feishuFetch(opts?: { calls?: Array<{ url: string; body: string }>; chatId?: string; contact?: ContactFixture }) {
+type JoinedChatFixture = {
+  status?: number;
+  body?: unknown;
+  items?: Array<{
+    chat_id: string;
+    name?: string;
+    i18n_names?: Record<string, string>;
+    chat_status?: string;
+    chat_mode?: string;
+  }>;
+};
+
+function feishuFetch(opts?: {
+  calls?: Array<{ url: string; body: string }>;
+  chatId?: string;
+  contact?: ContactFixture;
+  joinedChats?: JoinedChatFixture;
+}) {
   const calls = opts?.calls ?? [];
   const contact = opts?.contact ?? {};
+  const joinedChats = opts?.joinedChats ?? {};
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const body = String(init?.body ?? "");
@@ -89,6 +110,13 @@ function feishuFetch(opts?: { calls?: Array<{ url: string; body: string }>; chat
     }
     if (url.includes("/open-apis/search/v1/user")) {
       throw new Error(`official user search is forbidden: ${url}`);
+    }
+    if (isFeishuJoinedChatListUrl(url)) {
+      if (joinedChats.status) {
+        return jsonResponse(joinedChats.body ?? { code: 99991663, msg: "forbidden" }, joinedChats.status);
+      }
+      if (joinedChats.body) return jsonResponse(joinedChats.body);
+      return jsonResponse({ code: 0, data: { items: joinedChats.items ?? [], has_more: false } });
     }
     if (url.includes("/open-apis/contact/v3/scopes")) {
       if (contact.scopesStatus) return jsonResponse(contact.scopes ?? { code: 99991663, msg: "forbidden" }, contact.scopesStatus);
@@ -125,6 +153,21 @@ function messageApiCalls(calls: Array<{ url: string; body: string }>) {
 
 function contactApiCalls(calls: Array<{ url: string; body: string }>) {
   return calls.filter((call) => isFeishuContactLookupUrl(call.url));
+}
+
+function joinedChatApiCalls(calls: Array<{ url: string; body: string }>) {
+  return calls.filter((call) => isFeishuJoinedChatListUrl(call.url));
+}
+
+function joinedChatFixture(
+  items: Array<{
+    chat_id: string;
+    name?: string;
+    i18n_names?: Record<string, string>;
+    chat_status?: string;
+  }>
+): JoinedChatFixture {
+  return { items };
 }
 
 function uniqueContactFixture(users: Array<{ openId: string; name?: string; enName?: string }>): ContactFixture {
@@ -294,6 +337,7 @@ describe("feishu_send_direct", () => {
     expect(JSON.parse(body.content)).toEqual({ text: "主动问好" });
     expect(body.uuid).toHaveLength(50);
     expect(contactApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
   });
 
   it("fail-closes when multiple sendable targets exist and target is omitted", async () => {
@@ -318,6 +362,7 @@ describe("feishu_send_direct", () => {
     expect(result).toEqual({ ok: false, error: "target_required" });
     expect(messageApiCalls(calls)).toHaveLength(0);
     expect(contactApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
   });
 
   it("sends to a uniquely named known group with chat_id", async () => {
@@ -344,6 +389,7 @@ describe("feishu_send_direct", () => {
     expect(sent[0]?.url).toBe("https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id");
     expect(JSON.parse(sent[0]!.body)).toMatchObject({ receive_id: GROUP_ID, msg_type: "text" });
     expect(contactApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
   });
 
   it("sends to a uniquely aliased allowlist person who has never inbound", async () => {
@@ -375,6 +421,7 @@ describe("feishu_send_direct", () => {
     expect(sent[0]?.url).toContain("receive_id_type=open_id");
     expect(JSON.parse(sent[0]!.body).receive_id).toBe(ALLOW_OPEN_ID);
     expect(contactApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
   });
 
   it("fail-closes fuzzy, ambiguous, and unknown targets without sending", async () => {
@@ -424,6 +471,7 @@ describe("feishu_send_direct", () => {
     expect(asTarget.error).toBe("target_invalid");
     expect(messageApiCalls(calls)).toHaveLength(0);
     expect(contactApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
   });
 
   it("does not consume a later reply capability, and rejects direct while a reply capability is still open", async () => {
@@ -536,6 +584,7 @@ describe("feishu_send_direct contact lookup", () => {
     expect(result).toMatchObject({ ok: true, dryRun: false });
     expect(messageApiCalls(calls)).toHaveLength(1);
     expect(contactApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
   });
 
   it("does not query contacts and fail-closes when known or allowlist names are ambiguous", async () => {
@@ -566,6 +615,7 @@ describe("feishu_send_direct contact lookup", () => {
     expect(result).toEqual({ ok: false, error: "target_ambiguous" });
     expect(messageApiCalls(calls)).toHaveLength(0);
     expect(contactApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
   });
 
   it("does not query contacts when target is omitted", async () => {
@@ -577,11 +627,13 @@ describe("feishu_send_direct contact lookup", () => {
     const none = await orch.completeFeishuDirect({ text: "没有目标", idempotencyKey: "k-omit-none" });
     expect(none).toEqual({ ok: false, error: "target_required" });
     expect(contactApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
 
     await rememberThenClose(orch, store, 5_000, parsedP2p());
     const unique = await orch.completeFeishuDirect({ text: "唯一已知", idempotencyKey: "k-omit-unique" });
     expect(unique).toMatchObject({ ok: true, dryRun: false });
     expect(contactApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
   });
 
   it("sends to a uniquely matched contact name via messages and open_id after known/allowlist miss", async () => {
@@ -715,6 +767,251 @@ describe("feishu_send_direct contact lookup", () => {
     });
     expect(asTarget).toEqual({ ok: false, error: "target_invalid" });
     expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(contactApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
+  });
+});
+
+describe("feishu_send_direct joined chat lookup", () => {
+  it("does not list joined chats when known sessions uniquely match the target", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      joinedChats: joinedChatFixture([{ chat_id: JOINED_GROUP_ID, name: "试点用户" }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    await rememberThenClose(orch, store, 5_000, parsedP2p());
+    const result = await orch.completeFeishuDirect({
+      text: "已认识的人",
+      idempotencyKey: "k-known-unique-no-chats",
+      target: "试点用户",
+    });
+    expect(result).toMatchObject({ ok: true, dryRun: false });
+    expect(messageApiCalls(calls)).toHaveLength(1);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
+    expect(contactApiCalls(calls)).toHaveLength(0);
+  });
+
+  it("does not list joined chats when known or allowlist names are ambiguous", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      joinedChats: joinedChatFixture([{ chat_id: JOINED_GROUP_ID, name: "Alice Smith" }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({
+      config: liveConfig({
+        bindings: [
+          binding({
+            directAllowlist: [
+              { alias: "Alice Smith", kind: "p2p", receiveIdType: "open_id", receiveId: "ou_differentuser0001" },
+            ],
+          }),
+        ],
+      }),
+      store,
+      fetchImpl,
+      now: () => 5_000,
+    });
+    await rememberThenClose(orch, store, 5_000, parsedP2p({ senderName: "Alice Smith" }));
+    const result = await orch.completeFeishuDirect({
+      text: "不该再挑群",
+      idempotencyKey: "k-ambiguous-no-chats",
+      target: "Alice Smith",
+    });
+    expect(result).toEqual({ ok: false, error: "target_ambiguous" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
+    expect(contactApiCalls(calls)).toHaveLength(0);
+  });
+
+  it("does not list joined chats when target is omitted", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      joinedChats: joinedChatFixture([{ chat_id: JOINED_GROUP_ID, name: "从未被艾特的群" }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const none = await orch.completeFeishuDirect({ text: "没有目标", idempotencyKey: "k-omit-no-chats" });
+    expect(none).toEqual({ ok: false, error: "target_required" });
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
+
+    await rememberThenClose(orch, store, 5_000, parsedP2p());
+    const unique = await orch.completeFeishuDirect({ text: "唯一已知", idempotencyKey: "k-omit-unique-no-chats" });
+    expect(unique).toMatchObject({ ok: true, dryRun: false });
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
+  });
+
+  it("sends to a uniquely named joined group via chat_id after known/allowlist miss", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      chatId: JOINED_GROUP_ID,
+      joinedChats: joinedChatFixture([{ chat_id: JOINED_GROUP_ID, name: "  从未被艾特的群  " }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "给已在但未艾特的群",
+      idempotencyKey: "k-joined-chat-name",
+      target: "从未被艾特的群",
+    });
+    expect(result).toMatchObject({ ok: true, dryRun: false });
+    const sent = messageApiCalls(calls);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.url).toBe("https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id");
+    expect(JSON.parse(sent[0]!.body)).toMatchObject({ receive_id: JOINED_GROUP_ID, msg_type: "text" });
+    expect(joinedChatApiCalls(calls).length).toBeGreaterThan(0);
+    expect(calls.some((call) => call.url.includes("/open-apis/search/v1/user"))).toBe(false);
+    const known = await store.listKnownDirectTargets("pilot-jiang-sicheng");
+    expect(known).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "group",
+          receiveId: JOINED_GROUP_ID,
+          receiveIdType: "chat_id",
+          displayName: "从未被艾特的群",
+        }),
+      ])
+    );
+  });
+
+  it("sends when the unique joined-chat hit is a returned i18n name and contacts miss", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      chatId: JOINED_GROUP_ID,
+      joinedChats: joinedChatFixture([
+        { chat_id: JOINED_GROUP_ID, name: "中文群名", i18n_names: { en_us: "Pilot Chat" } },
+      ]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "用返回的英文群名",
+      idempotencyKey: "k-joined-i18n",
+      target: "pilot chat",
+    });
+    expect(result).toMatchObject({ ok: true, dryRun: false });
+    expect(messageApiCalls(calls)).toHaveLength(1);
+    expect(JSON.parse(messageApiCalls(calls)[0]!.body).receive_id).toBe(JOINED_GROUP_ID);
+  });
+
+  it("returns target_not_found when no joined chat or contact matches the name", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      contact: uniqueContactFixture([{ openId: CONTACT_OPEN_ID, name: "张三" }]),
+      joinedChats: joinedChatFixture([{ chat_id: JOINED_GROUP_ID, name: "项目群" }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "都不叫这个",
+      idempotencyKey: "k-joined-none",
+      target: "陌生人",
+    });
+    expect(result).toEqual({ ok: false, error: "target_not_found" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls).length).toBeGreaterThan(0);
+    expect(contactApiCalls(calls).length).toBeGreaterThan(0);
+  });
+
+  it("fail-closes with target_ambiguous when two joined groups share the name", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      joinedChats: joinedChatFixture([
+        { chat_id: JOINED_GROUP_ID, name: "同名群" },
+        { chat_id: JOINED_GROUP_ID_B, name: "同名群" },
+      ]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "两个同名群",
+      idempotencyKey: "k-joined-ambiguous",
+      target: "同名群",
+    });
+    expect(result).toEqual({ ok: false, error: "target_ambiguous" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+  });
+
+  it("fail-closes with target_ambiguous when one joined group and one contact share the name", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      contact: uniqueContactFixture([{ openId: CONTACT_OPEN_ID, name: "同名目标" }]),
+      joinedChats: joinedChatFixture([{ chat_id: JOINED_GROUP_ID, name: "同名目标" }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "人与群同名",
+      idempotencyKey: "k-person-and-group",
+      target: "同名目标",
+    });
+    expect(result).toEqual({ ok: false, error: "target_ambiguous" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls).length).toBeGreaterThan(0);
+    expect(contactApiCalls(calls).length).toBeGreaterThan(0);
+  });
+
+  it("sends to the unique joined group when contacts have no match", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      chatId: JOINED_GROUP_ID,
+      contact: uniqueContactFixture([{ openId: CONTACT_OPEN_ID, name: "张三" }]),
+      joinedChats: joinedChatFixture([{ chat_id: JOINED_GROUP_ID, name: "从未被艾特的群" }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "只命中群",
+      idempotencyKey: "k-group-only",
+      target: "从未被艾特的群",
+    });
+    expect(result).toMatchObject({ ok: true, dryRun: false });
+    const sent = messageApiCalls(calls);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.url).toContain("receive_id_type=chat_id");
+    expect(JSON.parse(sent[0]!.body).receive_id).toBe(JOINED_GROUP_ID);
+  });
+
+  it("returns feishu_chat_list_permission and does not send when listing chats is forbidden and contacts miss", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      joinedChats: { status: 403, body: { code: 99991663, msg: "forbidden" } },
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "没群列表权限",
+      idempotencyKey: "k-chat-list-permission",
+      target: "从未被艾特的群",
+    });
+    expect(result).toEqual({ ok: false, error: "feishu_chat_list_permission" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(JSON.stringify(result)).not.toContain(TOKEN);
+    expect(JSON.stringify(result)).not.toContain(JOINED_GROUP_ID);
+  });
+
+  it("still sends a unique contact person if the joined-chat list is forbidden", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      chatId: "oc_contactp2pchat00001",
+      contact: uniqueContactFixture([{ openId: CONTACT_OPEN_ID, name: "张三" }]),
+      joinedChats: { status: 403, body: { code: 99991663, msg: "forbidden" } },
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "通讯录仍可用",
+      idempotencyKey: "k-contact-despite-chat-perm",
+      target: "张三",
+    });
+    expect(result).toMatchObject({ ok: true, dryRun: false });
+    expect(JSON.parse(messageApiCalls(calls)[0]!.body).receive_id).toBe(CONTACT_OPEN_ID);
+    expect(messageApiCalls(calls)[0]?.url).toContain("receive_id_type=open_id");
+  });
+
+  it("still rejects caller-supplied chat ids and does not list joined chats to honor them", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      joinedChats: joinedChatFixture([{ chat_id: JOINED_GROUP_ID, name: "从未被艾特的群" }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const asTarget = await orch.completeFeishuDirect({
+      text: "不要用 ID",
+      idempotencyKey: "k-chat-id-still-rejected",
+      target: JOINED_GROUP_ID,
+    });
+    expect(asTarget).toEqual({ ok: false, error: "target_invalid" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(joinedChatApiCalls(calls)).toHaveLength(0);
     expect(contactApiCalls(calls)).toHaveLength(0);
   });
 });
