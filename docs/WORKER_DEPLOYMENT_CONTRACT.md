@@ -66,7 +66,7 @@ wrangler d1 migrations apply RELAY_DB --remote
 
 ## MCP tool
 
-- `feishu_send_reply(relay_capability, text)` — bearer does **not** prove which Grok Bot called. With egress off, the tool records a dry-run and does not call Feishu.
+- `feishu_send_reply(relay_capability, text, format?, images?)` — bearer does **not** prove which Grok Bot called. With egress off, the tool records a dry-run and does not call Feishu. Markdown is a Feishu post `md` tag. Public https images are uploaded first.
 
 ## Grok Bot (operator)
 

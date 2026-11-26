@@ -37,6 +37,7 @@ feishu:
     enable_for_live_reply:
       - im:message:send_as_bot
       - im:message.reactions:write_only
+      - im:resource:upload
     do_not_enable:
       - im:message.group_msg
       - im:message

@@ -10,7 +10,7 @@ Aaron 在 2026-11-22 23:53 把当前阶段收成这一句：在飞书里跟机�
 
 - 飞书单聊，以及群里 @ 到该机器人时，把原文交给既有蒋思橙的 webhook。群里没有 @ 不会派发。
 - `message.prior_turns` 只带同一 binding、同一群或单聊、同一线程根、同一发送人的更早轮次。封包 JSON 把 `relay_capability` 和 `correlation_id` 放在最前。原文历史最多 12 轮、合计 6000 字；更早的轮次收成最多 400 字的 `message.earlier_summary`，不调用模型。
-- `feishu_send_reply` 只认 `relay_capability` 和 `text`。回复落到 capability 里的那条飞书消息，调用方不能另给 `chat_id`、`open_id` 或 `bot_id`。
+- `feishu_send_reply` 认 `relay_capability` 和 `text`。`text` 里的 Markdown 会按飞书富文本发出。图片可以写在正文里，或放在可选的 `images`。调用方不能另给 `chat_id`、`open_id` 或 `bot_id`。
 - 同一条入站和同一次 capability 会去重。飞书结果不明时不盲重试。
 - `RELAY_DRY_RUN=true`，或两个 live 开关关闭，或 `RELAY_LIVE_UNTIL_MS` 缺失、非法、已到点，都不会发真实请求。到点是「现在小于截止时间」才开，刚好相等算关。
 
@@ -41,9 +41,11 @@ Webhook 把 POST 正文和这条例程的 Instruction 交给拥有该例程的 B
 - 回答这一轮时用 message.text、earlier_summary 和 prior_turns。不要把别的飞书会话编进来，也不要声称你看到了原生历史。
 - relay_capability 是这一轮的回复凭证，就在 JSON 开头。
 
-你必须自己调用 MCP 工具 feishu_send_reply，参数只有：
+你必须自己调用 MCP 工具 feishu_send_reply：
 - relay_capability：原样使用 JSON 里的 relay_capability
-- text：你要发回飞书的正文
+- text：你要发回飞书的正文。需要版式时直接写 Markdown（标题、列表、代码、表格、加粗），不要说「以下是 Markdown」
+- 有图片时，把公网 https 地址写成 ![说明](https://...)，或在 images 里传 {"url":"https://..."} 或已有的 image_key。不要传本地路径、data: 或内网地址
+- format 可以不传。不传就是 auto
 
 不要传 chat_id、open_id、bot_id、message_id。回复会回到发出这条消息的那次飞书单聊或群 @。不要先在 Grok 对话里请操作员批准，也不要只在 Grok 里回答而不调用工具。
 
@@ -70,3 +72,13 @@ message.text 为空时不要调用工具。工具返回失败，或结果不明�
 飞书返回 `code` 为 0 时，从 `data.reaction_id` 读取表情 id，也接受数字、JSON 字符串，以及 `reactionId` / `message_reaction` 这类常见位置。拿到非空 id 就保存并用于删除，不再因为超过 128 字或含有 `[A-Za-z0-9_-]` 以外的字符而丢掉。空白、控制字符和会拆开 URL 的 `/ \ ? #` 仍不使用，最长 2048。解析不到时状态仍是 `uncertain` / `reaction_id_missing`，日志只记 id 长度、类型、是否含上述字符集以外的字符，以及 `data` 的字段名，不记令牌和响应正文。
 
 这个表情不是完成标记。需要的普通权限是「发送、删除消息表情回复」`im:message.reactions:write_only`。权限满足其一即可，但本项目不要开通更宽的 `im:message`。不需要新 Secret。发信仍用 `im:message:send_as_bot`。上线这一行为前要先执行仓库里的 `worker/migrations/0003_thinking_reaction.sql`，本次没有对生产 D1 执行。不要加 `im:message.group_msg`。
+
+## Markdown 和图片
+
+普通句子仍用飞书 `msg_type=text`。正文像 Markdown，或调用方传了 `format=markdown`，或带了图片时，改发一条富文本 `post`，里面只有一个 `md` 标签。飞书按 CommonMark 0.31 加 GFM 渲染，见[发送消息内容结构](https://open.feishu.cn/document/server-docs/im-v1/message-content-description/create_json)。
+
+公网 `https` 图片会先 `POST /open-apis/im/v1/images`（`image_type=message`）换成 `image_key`，再写成 `![说明](image_key)`。已有的 `image_key` 不再下载。一次回复最多 4 张，每张不超过 10 MB。官方格式是 JPG、JPEG、PNG、WEBP、GIF、BMP、ICO、TIFF、HEIC。内网地址、localhost、非 443 端口、`http`、`data:` 和本地路径会直接拒绝，不会发这张回复。
+
+图片上传需要 Aaron 在飞书应用里发布普通权限 `im:resource:upload`（上传文件 V2）。不要为此改开更宽的 `im:resource` 或 `im:message`。没有这项权限时，带图片的回复会失败并且不发出，纯文本和 Markdown 仍只靠已有的 `im:message:send_as_bot`。不需要新 Secret。
+
+还没覆盖：Grok 自己生成、但没有放进 `feishu_send_reply` 的图片字节；视频和文件；飞书卡片；@ 人；分辨率超限要等飞书拒绝。离线测试不是飞书界面验收。

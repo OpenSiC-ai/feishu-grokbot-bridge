@@ -31,7 +31,7 @@
 
 顺序不能倒。脚本还不存在时，不能绑定 `RELAY_DB`，也不能 `wrangler secret put`。`node tools/run-offline.mjs` 会拒绝「先绑定或先写 Secret、后创建脚本」。
 
-1. 在飞书开放平台创建企业自建应用，打开机器人。先只加 `im:message.p2p_msg:readonly` 和 `im:message.group_at_msg:readonly`。需要真正回信时再加 `im:message:send_as_bot`。回执表情 `Status_PrivateMessage` 再加普通权限 `im:message.reactions:write_only`（发送、删除消息表情回复）。不要加 `im:message.group_msg`，也不要加更宽的 `im:message`。这一步不碰 Cloudflare。
+1. 在飞书开放平台创建企业自建应用，打开机器人。先只加 `im:message.p2p_msg:readonly` 和 `im:message.group_at_msg:readonly`。需要真正回信时再加 `im:message:send_as_bot`。回执表情 `Status_PrivateMessage` 再加普通权限 `im:message.reactions:write_only`（发送、删除消息表情回复）。回复图片再加 `im:resource:upload`。不要加 `im:message.group_msg`，也不要加更宽的 `im:message` 或 `im:resource`。这一步不碰 Cloudflare。
 2. 终端用户只改 `examples/two-bindings.connector.json` 这种配对：`binding_id`、`grok_bot_id`、`feishu_app_id`、`bot_open_id` 和 `secret_env` 里的名字。同一个 Grok Bot id 可以出现在两条飞书入口上。两条的 `binding_id` 和 `feishu_app_id` 不能重复。文件里没有群 id、线程 id、账号或 D1。不要留着 `replace-`、`cli_replace`、`ou_replace`、`REPLACE_` 或 `00000000-0000-4000-8000-0000000000xx`。也不要填已有试点的 binding 或 Bot id，校验器会拒绝。中继运维另做第 4 步以后的 Worker 和 D1，终端用户不做。
 3. 在本目录先做离线检查。模板本身必须失败；演练会另用一份已替换的配对通过。此时还没有 Worker 脚本：
 

@@ -1,6 +1,8 @@
 import type { BindingConfig } from "../config";
 import { liveWindowOpen, type LiveUntilMs } from "../lib/live-window";
 import type { RelayContext } from "../types";
+import { downloadPublicImage, uploadMessageImage } from "./image-transfer";
+import { applyUploadedImages, planOutboundReply, type ReplyFormat, type ReplyImageInput } from "./outbound-content";
 import { feishuOrigin, fetchTenantToken, fetchWithTimeout } from "./tenant";
 
 export type FeishuSendResult = {
@@ -8,6 +10,8 @@ export type FeishuSendResult = {
   dryRun: boolean;
   suppressed?: string;
   feishuMessageId?: string;
+  /** Text stored as the assistant turn. Image URLs are replaced with image keys. */
+  storedText?: string;
   error?: string;
   /** Set when the reply may have reached Feishu. Callers must not send again. */
   outcome?: "unknown";
@@ -58,6 +62,68 @@ export async function sendFeishuTextReply(
   const replyText = text.trim();
   if (!replyText) return { ok: false, dryRun: false, error: "empty_text" };
   if (replyText.length > MAX_TEXT) return { ok: false, dryRun: false, error: "text_too_long" };
+  const sent = await deliverFeishuReply(binding, ctx, { msg_type: "text", content: { text: replyText } }, deps);
+  return sent.ok ? { ...sent, storedText: replyText } : sent;
+}
+
+export async function sendFeishuComposedReply(
+  binding: BindingConfig,
+  ctx: RelayContext,
+  args: { text: string; format?: ReplyFormat; images?: ReplyImageInput[] },
+  deps: FeishuReplyDeps
+): Promise<FeishuSendResult> {
+  const planned = planOutboundReply(args.text, args.images, args.format);
+  if (!planned.ok) return { ok: false, dryRun: false, error: planned.error };
+  if (!deps.egressLive) return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled", storedText: args.text.trim() };
+  if (planned.plan.kind === "text") return sendFeishuTextReply(binding, ctx, planned.plan.text, deps);
+
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const resolved: Array<{ token: string; imageKey: string; alt: string }> = [];
+  for (const slot of planned.plan.uploads) {
+    const downloaded = await downloadPublicImage(slot.url, fetchImpl, deps.replyTimeoutMs ?? 8_000);
+    if (!downloaded.ok) return { ok: false, dryRun: false, error: downloaded.error };
+    const uploaded = await uploadMessageImage(binding, downloaded.bytes, downloaded.mime, {
+      fetchImpl,
+      tokenTimeoutMs: deps.tokenTimeoutMs,
+      timeoutMs: deps.replyTimeoutMs,
+    });
+    if (!uploaded.ok) return { ok: false, dryRun: false, error: uploaded.error };
+    resolved.push({ token: slot.token, imageKey: uploaded.imageKey, alt: slot.alt });
+  }
+  const markdown = applyUploadedImages(planned.plan.markdown, resolved);
+  if (!markdown.trim() || markdown.includes("\u0001IMG")) {
+    return { ok: false, dryRun: false, error: "feishu_image_upload_failed" };
+  }
+  const sent = await deliverFeishuReply(
+    binding,
+    ctx,
+    { msg_type: "post", content: { zh_cn: { content: [[{ tag: "md", text: markdown }]] } } },
+    deps
+  );
+  return sent.ok ? { ...sent, storedText: markdown } : sent;
+}
+
+async function deliverFeishuReply(
+  binding: BindingConfig,
+  ctx: RelayContext,
+  message: { msg_type: "text" | "post"; content: unknown },
+  deps: FeishuReplyDeps
+): Promise<FeishuSendResult> {
+  if (!deps.egressLive) {
+    return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled" };
+  }
+  if (!liveWindowOpen(deps.liveUntilMs ?? null, deps.nowMs?.() ?? Date.now())) {
+    return { ok: false, dryRun: false, error: "live_window_closed" };
+  }
+
+  const origin = feishuOrigin(binding.feishuDomain);
+  const secret = binding.feishuAppSecret?.trim() ?? "";
+  if (!origin || !APP_ID_RE.test(binding.feishuAppId) || secret.length < 8) {
+    return { ok: false, dryRun: false, error: "feishu_egress_not_configured" };
+  }
+  if (!MESSAGE_ID_RE.test(ctx.messageId)) {
+    return { ok: false, dryRun: false, error: "feishu_reply_target_invalid" };
+  }
 
   const fetchImpl = deps.fetchImpl ?? fetch;
   const tokenTimeout = deps.tokenTimeoutMs ?? 4_000;
@@ -86,8 +152,8 @@ export async function sendFeishuTextReply(
           "Content-Type": "application/json; charset=utf-8",
         },
         body: JSON.stringify({
-          msg_type: "text",
-          content: JSON.stringify({ text: replyText }),
+          msg_type: message.msg_type,
+          content: JSON.stringify(message.content),
           uuid,
         }),
       },

@@ -1,6 +1,8 @@
 import type { BindingConfig, RelayConfig } from "../config";
 import { addThinkingReaction, deleteMessageReaction, type ReactionIdDiagnostic } from "../feishu/reaction";
-import { sendFeishuTextReply } from "../feishu/reply";
+import type { ReplyFormat, ReplyImageInput } from "../feishu/outbound-content";
+import { planOutboundReply } from "../feishu/outbound-content";
+import { sendFeishuComposedReply } from "../feishu/reply";
 import { buildGrokDispatchBody } from "../grok/dispatch-body";
 import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
 import { feishuEgressLive, grokDispatchLive, wantsFeishuEgress, wantsGrokDispatch } from "../lib/egress";
@@ -160,6 +162,8 @@ export class RelayOrchestrator {
   async completeFeishuReply(args: {
     capabilityToken: string;
     text: string;
+    format?: ReplyFormat;
+    images?: ReplyImageInput[];
     idempotencyKey?: string;
   }): Promise<{
     ok: boolean;
@@ -177,8 +181,8 @@ export class RelayOrchestrator {
     if (binding.feishuAppId !== ctx.feishuAppId) return { ok: false, error: "tenant_mismatch" };
 
     const trimmed = args.text.trim();
-    if (!trimmed) return { ok: false, error: "empty_text" };
-    if (trimmed.length > 20_000) return { ok: false, error: "text_too_long" };
+    const planned = planOutboundReply(trimmed, args.images, args.format);
+    if (!planned.ok) return { ok: false, error: publicReplyError(planned.error) };
 
     if (
       !this.deps.config.masterDryRun &&
@@ -221,12 +225,17 @@ export class RelayOrchestrator {
     if (claim === "in_flight") return { ok: false, error: "reply_in_flight" };
 
     await this.waitForReaction(args.capabilityToken);
-    const send = await sendFeishuTextReply(binding, ctx, trimmed, {
-      egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
-      liveUntilMs: this.deps.config.liveUntilMs,
-      nowMs: () => this.nowMs(),
-      fetchImpl: this.deps.fetchImpl,
-    });
+    const send = await sendFeishuComposedReply(
+      binding,
+      ctx,
+      { text: trimmed, format: args.format, images: args.images },
+      {
+        egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
+        liveUntilMs: this.deps.config.liveUntilMs,
+        nowMs: () => this.nowMs(),
+        fetchImpl: this.deps.fetchImpl,
+      }
+    );
 
     if (!send.ok) {
       await this.deps.store.recordOutbound({
@@ -249,7 +258,7 @@ export class RelayOrchestrator {
 
     await this.deps.store.appendTurn(binding.bindingId, ctx.chatId, ctx.senderOpenId, ctx.rootId, {
       role: "assistant",
-      text: trimmed,
+      text: send.storedText || trimmed,
     });
     await this.clearThinkingReaction(binding, args.capabilityToken);
 
@@ -378,6 +387,10 @@ const PUBLIC_REPLY_ERRORS = new Set([
   "live_window_closed",
   "empty_text",
   "text_too_long",
+  "invalid_format",
+  "feishu_image_rejected",
+  "feishu_image_upload_failed",
+  "feishu_image_permission",
 ]);
 
 const REACTION_WAIT_MS = 8_000;
