@@ -2,6 +2,7 @@ import type { BindingConfig, RelayConfig } from "../config";
 import { addThinkingReaction, deleteMessageReaction, type ReactionIdDiagnostic } from "../feishu/reaction";
 import type { ReplyFormat, ReplyImageInput } from "../feishu/outbound-content";
 import { planOutboundReply } from "../feishu/outbound-content";
+import { lookupContactUserByName } from "../feishu/contact-lookup";
 import { sendFeishuComposedDirect } from "../feishu/direct-send";
 import { sendFeishuComposedReply } from "../feishu/reply";
 import { buildGrokDispatchBody } from "../grok/dispatch-body";
@@ -28,6 +29,7 @@ import {
   resolveDirectTarget,
   targetIdentity,
   type KnownDirectTarget,
+  type ResolvedDirectTarget,
 } from "./direct-target";
 import type { ParsedFeishuMessage, RelayContext } from "../types";
 
@@ -321,7 +323,16 @@ export class RelayOrchestrator {
       known,
       allowlist: binding.directAllowlist ?? [],
     });
-    if (!resolved.ok) return { ok: false, error: resolved.error };
+    let target: ResolvedDirectTarget;
+    if (resolved.ok) {
+      target = resolved.target;
+    } else if (resolved.error === "target_not_found" && typeof args.target === "string") {
+      const contact = await lookupContactUserByName(binding, args.target, { fetchImpl: this.deps.fetchImpl });
+      if (!contact.ok) return { ok: false, error: publicReplyError(contact.error) };
+      target = contact.target;
+    } else {
+      return { ok: false, error: resolved.error };
+    }
 
     const outKey = directOutboundDedupKey(binding.bindingId, idempotencyKey);
     const claim = await this.deps.store.tryClaimDirectOutbound({
@@ -353,7 +364,7 @@ export class RelayOrchestrator {
       return { ok: false, error: "direct_rate_limited" };
     }
 
-    const receiveKey = targetIdentity(resolved.target);
+    const receiveKey = targetIdentity(target);
     const recent = await this.deps.store.countDirectBeats(
       binding.bindingId,
       receiveKey,
@@ -373,7 +384,7 @@ export class RelayOrchestrator {
 
     const send = await sendFeishuComposedDirect(
       binding,
-      resolved.target,
+      target,
       { text: trimmed, format: args.format, images: args.images },
       {
         egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
@@ -410,18 +421,22 @@ export class RelayOrchestrator {
       await this.deps.store.releaseDirectHourly(binding.bindingId, now);
     }
 
-    const chatId = send.chatId || resolved.target.chatId;
+    const chatId = send.chatId || target.chatId;
     const remembered: KnownDirectTarget = {
       bindingId: binding.bindingId,
-      kind: resolved.target.kind,
-      receiveId: resolved.target.receiveId,
-      receiveIdType: resolved.target.receiveIdType,
+      kind: target.kind,
+      receiveId: target.receiveId,
+      receiveIdType: target.receiveIdType,
       chatId,
       updatedAtMs: now,
     };
+    if (typeof args.target === "string") {
+      const displayName = args.target.normalize("NFC").trim().replace(/\s+/g, " ");
+      if (displayName) remembered.displayName = displayName;
+    }
     await this.deps.store.upsertKnownDirectTarget(remembered);
-    if (resolved.target.kind === "p2p" && resolved.target.receiveIdType === "open_id" && chatId) {
-      await this.deps.store.appendTurn(binding.bindingId, chatId, resolved.target.receiveId, undefined, {
+    if (target.kind === "p2p" && target.receiveIdType === "open_id" && chatId) {
+      await this.deps.store.appendTurn(binding.bindingId, chatId, target.receiveId, undefined, {
         role: "assistant",
         text: send.storedText || trimmed,
       });
@@ -599,6 +614,8 @@ const PUBLIC_REPLY_ERRORS = new Set([
   "target_invalid",
   "direct_rate_limited",
   "unexpected_recipient_field",
+  "feishu_contact_permission",
+  "feishu_contact_scope_too_large",
 ]);
 
 const REACTION_WAIT_MS = 8_000;

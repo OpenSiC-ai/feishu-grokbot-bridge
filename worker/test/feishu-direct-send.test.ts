@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseBindingsDocument } from "../src/config-bindings";
 import type { RelayConfig } from "../src/config";
+import { isFeishuContactLookupUrl } from "../src/feishu/contact-lookup";
 import { parseImMessageReceiveV1 } from "../src/feishu/message-parse";
 import { forbiddenRecipientFields, resolveDirectTarget } from "../src/relay/direct-target";
 import { RelayOrchestrator } from "../src/relay/orchestrator";
@@ -14,6 +15,9 @@ const OPEN_ID = "ou_knownp2psender0001";
 const CHAT_ID = "oc_knownp2pchat000001";
 const GROUP_ID = "oc_knowngroupchat0001";
 const ALLOW_OPEN_ID = "ou_allowlisteduser001";
+const CONTACT_OPEN_ID = "ou_contactuser0000001";
+const CONTACT_OPEN_ID_B = "ou_contactuser0000002";
+const CONTACT_DEPT_ID = "od_deptlevelone00001";
 const IMAGE_URL = "https://images.example/pic.png";
 const IMAGE_KEY = "img_v3_abcdefghijklmnopqrst";
 const PNG = Uint8Array.from([
@@ -65,14 +69,41 @@ function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-function feishuFetch(opts?: { calls?: Array<{ url: string; body: string }>; chatId?: string }) {
+type ContactFixture = {
+  scopesStatus?: number;
+  scopes?: unknown;
+  children?: (url: string) => unknown;
+  findByDepartment?: (departmentId: string) => unknown;
+  getUser?: (openId: string) => unknown;
+};
+
+function feishuFetch(opts?: { calls?: Array<{ url: string; body: string }>; chatId?: string; contact?: ContactFixture }) {
   const calls = opts?.calls ?? [];
+  const contact = opts?.contact ?? {};
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const body = String(init?.body ?? "");
     calls.push({ url, body });
     if (url.includes("/tenant_access_token/internal")) {
       return jsonResponse({ code: 0, tenant_access_token: TOKEN, expire: 7200 });
+    }
+    if (url.includes("/open-apis/search/v1/user")) {
+      throw new Error(`official user search is forbidden: ${url}`);
+    }
+    if (url.includes("/open-apis/contact/v3/scopes")) {
+      if (contact.scopesStatus) return jsonResponse(contact.scopes ?? { code: 99991663, msg: "forbidden" }, contact.scopesStatus);
+      return jsonResponse(contact.scopes ?? { code: 0, data: { user_ids: [], department_ids: [] } });
+    }
+    if (url.includes("/open-apis/contact/v3/users/find_by_department")) {
+      const departmentId = new URL(url).searchParams.get("department_id") ?? "";
+      return jsonResponse(contact.findByDepartment?.(departmentId) ?? { code: 0, data: { items: [] } });
+    }
+    if (/\/open-apis\/contact\/v3\/departments\/[^/]+\/children/.test(url)) {
+      return jsonResponse(contact.children?.(url) ?? { code: 0, data: { items: [] } });
+    }
+    if (/\/open-apis\/contact\/v3\/users\//.test(url)) {
+      const openId = decodeURIComponent(url.split("/open-apis/contact/v3/users/")[1]?.split("?")[0] ?? "");
+      return jsonResponse(contact.getUser?.(openId) ?? { code: 0, data: { user: { open_id: openId } } });
     }
     if (url.includes("/open-apis/im/v1/images")) {
       return jsonResponse({ code: 0, data: { image_key: IMAGE_KEY } });
@@ -90,6 +121,29 @@ function feishuFetch(opts?: { calls?: Array<{ url: string; body: string }>; chat
 
 function messageApiCalls(calls: Array<{ url: string; body: string }>) {
   return calls.filter((call) => /\/open-apis\/im\/v1\/messages(\?|$)/.test(call.url));
+}
+
+function contactApiCalls(calls: Array<{ url: string; body: string }>) {
+  return calls.filter((call) => isFeishuContactLookupUrl(call.url));
+}
+
+function uniqueContactFixture(users: Array<{ openId: string; name?: string; enName?: string }>): ContactFixture {
+  return {
+    scopes: { code: 0, data: { user_ids: [], department_ids: [CONTACT_DEPT_ID] } },
+    findByDepartment: (departmentId: string) => {
+      if (departmentId !== CONTACT_DEPT_ID) return { code: 0, data: { items: [] } };
+      return {
+        code: 0,
+        data: {
+          items: users.map((user) => ({
+            open_id: user.openId,
+            name: user.name,
+            en_name: user.enName,
+          })),
+        },
+      };
+    },
+  };
 }
 
 async function rememberThenClose(orch: RelayOrchestrator, store: MemoryRelayStore, now: number, message: ParsedFeishuMessage) {
@@ -239,6 +293,7 @@ describe("feishu_send_direct", () => {
     expect(body.msg_type).toBe("text");
     expect(JSON.parse(body.content)).toEqual({ text: "主动问好" });
     expect(body.uuid).toHaveLength(50);
+    expect(contactApiCalls(calls)).toHaveLength(0);
   });
 
   it("fail-closes when multiple sendable targets exist and target is omitted", async () => {
@@ -262,6 +317,7 @@ describe("feishu_send_direct", () => {
     const result = await orch.completeFeishuDirect({ text: "hi", idempotencyKey: "idemp-many-targets" });
     expect(result).toEqual({ ok: false, error: "target_required" });
     expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(contactApiCalls(calls)).toHaveLength(0);
   });
 
   it("sends to a uniquely named known group with chat_id", async () => {
@@ -287,6 +343,7 @@ describe("feishu_send_direct", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]?.url).toBe("https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id");
     expect(JSON.parse(sent[0]!.body)).toMatchObject({ receive_id: GROUP_ID, msg_type: "text" });
+    expect(contactApiCalls(calls)).toHaveLength(0);
   });
 
   it("sends to a uniquely aliased allowlist person who has never inbound", async () => {
@@ -317,6 +374,7 @@ describe("feishu_send_direct", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]?.url).toContain("receive_id_type=open_id");
     expect(JSON.parse(sent[0]!.body).receive_id).toBe(ALLOW_OPEN_ID);
+    expect(contactApiCalls(calls)).toHaveLength(0);
   });
 
   it("fail-closes fuzzy, ambiguous, and unknown targets without sending", async () => {
@@ -346,6 +404,7 @@ describe("feishu_send_direct", () => {
     expect(ambiguous.error).toBe("target_ambiguous");
     expect(rawId.error).toBe("target_invalid");
     expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(calls.some((call) => call.url.includes("/open-apis/search/v1/user"))).toBe(false);
   });
 
   it("ignores or rejects caller-supplied recipient id fields and never uses them as the recipient", async () => {
@@ -364,6 +423,7 @@ describe("feishu_send_direct", () => {
     });
     expect(asTarget.error).toBe("target_invalid");
     expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(contactApiCalls(calls)).toHaveLength(0);
   });
 
   it("does not consume a later reply capability, and rejects direct while a reply capability is still open", async () => {
@@ -459,5 +519,202 @@ describe("feishu_send_direct", () => {
     const sixth = await orch.completeFeishuDirect({ text: "qps-6", idempotencyKey: "qps-6" });
     expect(sixth).toEqual({ ok: false, error: "feishu_rate_limited" });
     expect(messageApiCalls(calls)).toHaveLength(5);
+  });
+});
+
+describe("feishu_send_direct contact lookup", () => {
+  it("does not query contacts when known sessions uniquely match the target", async () => {
+    const { fetchImpl, calls } = feishuFetch();
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    await rememberThenClose(orch, store, 5_000, parsedP2p());
+    const result = await orch.completeFeishuDirect({
+      text: "已认识的人",
+      idempotencyKey: "k-known-unique-no-contact",
+      target: "试点用户",
+    });
+    expect(result).toMatchObject({ ok: true, dryRun: false });
+    expect(messageApiCalls(calls)).toHaveLength(1);
+    expect(contactApiCalls(calls)).toHaveLength(0);
+  });
+
+  it("does not query contacts and fail-closes when known or allowlist names are ambiguous", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      contact: uniqueContactFixture([{ openId: CONTACT_OPEN_ID, name: "Alice Smith" }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({
+      config: liveConfig({
+        bindings: [
+          binding({
+            directAllowlist: [
+              { alias: "Alice Smith", kind: "p2p", receiveIdType: "open_id", receiveId: "ou_differentuser0001" },
+            ],
+          }),
+        ],
+      }),
+      store,
+      fetchImpl,
+      now: () => 5_000,
+    });
+    await rememberThenClose(orch, store, 5_000, parsedP2p({ senderName: "Alice Smith" }));
+    const result = await orch.completeFeishuDirect({
+      text: "不该再挑一个",
+      idempotencyKey: "k-ambiguous-no-contact",
+      target: "Alice Smith",
+    });
+    expect(result).toEqual({ ok: false, error: "target_ambiguous" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(contactApiCalls(calls)).toHaveLength(0);
+  });
+
+  it("does not query contacts when target is omitted", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      contact: uniqueContactFixture([{ openId: CONTACT_OPEN_ID, name: "通讯录里的人" }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const none = await orch.completeFeishuDirect({ text: "没有目标", idempotencyKey: "k-omit-none" });
+    expect(none).toEqual({ ok: false, error: "target_required" });
+    expect(contactApiCalls(calls)).toHaveLength(0);
+
+    await rememberThenClose(orch, store, 5_000, parsedP2p());
+    const unique = await orch.completeFeishuDirect({ text: "唯一已知", idempotencyKey: "k-omit-unique" });
+    expect(unique).toMatchObject({ ok: true, dryRun: false });
+    expect(contactApiCalls(calls)).toHaveLength(0);
+  });
+
+  it("sends to a uniquely matched contact name via messages and open_id after known/allowlist miss", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      chatId: "oc_contactp2pchat00001",
+      contact: uniqueContactFixture([{ openId: CONTACT_OPEN_ID, name: "  张  三  " }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "给未聊过的人",
+      idempotencyKey: "k-contact-name",
+      target: "张 三",
+    });
+    expect(result).toMatchObject({ ok: true, dryRun: false });
+    const sent = messageApiCalls(calls);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.url).toBe("https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id");
+    expect(JSON.parse(sent[0]!.body)).toMatchObject({ receive_id: CONTACT_OPEN_ID, msg_type: "text" });
+    expect(contactApiCalls(calls).some((call) => call.url.includes("/open-apis/contact/v3/scopes"))).toBe(true);
+    expect(calls.some((call) => call.url.includes("/open-apis/search/v1/user"))).toBe(false);
+    const known = await store.listKnownDirectTargets("pilot-jiang-sicheng");
+    expect(known).toEqual(
+      expect.arrayContaining([expect.objectContaining({ receiveId: CONTACT_OPEN_ID, displayName: "张 三" })])
+    );
+  });
+
+  it("sends when the unique contact hit is en_name rather than name", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      chatId: "oc_contactp2pchat00002",
+      contact: uniqueContactFixture([{ openId: CONTACT_OPEN_ID, name: "李四", enName: "Si Li" }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "英文名",
+      idempotencyKey: "k-contact-en-name",
+      target: "si li",
+    });
+    expect(result).toMatchObject({ ok: true, dryRun: false });
+    const sent = messageApiCalls(calls);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.url).toContain("receive_id_type=open_id");
+    expect(JSON.parse(sent[0]!.body).receive_id).toBe(CONTACT_OPEN_ID);
+  });
+
+  it("resolves a unique name from users listed directly on the contact scope", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      chatId: "oc_contactp2pchat00003",
+      contact: {
+        scopes: { code: 0, data: { user_ids: [CONTACT_OPEN_ID], department_ids: [] } },
+        getUser: (openId) => ({
+          code: 0,
+          data: { user: { open_id: openId, name: "王五", en_name: "Wu Wang" } },
+        }),
+      },
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "范围直属用户",
+      idempotencyKey: "k-contact-scope-user",
+      target: "王五",
+    });
+    expect(result).toMatchObject({ ok: true, dryRun: false });
+    expect(JSON.parse(messageApiCalls(calls)[0]!.body).receive_id).toBe(CONTACT_OPEN_ID);
+    expect(calls.some((call) => call.url.includes(`/open-apis/contact/v3/users/${CONTACT_OPEN_ID}`))).toBe(true);
+  });
+
+  it("fail-closes with target_not_found when the directory has no unique name match", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      contact: uniqueContactFixture([{ openId: CONTACT_OPEN_ID, name: "张三" }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "没有这个人",
+      idempotencyKey: "k-contact-none",
+      target: "陌生人",
+    });
+    expect(result).toEqual({ ok: false, error: "target_not_found" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(contactApiCalls(calls).length).toBeGreaterThan(0);
+  });
+
+  it("fail-closes with target_ambiguous when two directory users share the name", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      contact: uniqueContactFixture([
+        { openId: CONTACT_OPEN_ID, name: "张三" },
+        { openId: CONTACT_OPEN_ID_B, name: "张三", enName: "Other" },
+      ]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "两个同名",
+      idempotencyKey: "k-contact-ambiguous",
+      target: "张三",
+    });
+    expect(result).toEqual({ ok: false, error: "target_ambiguous" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+  });
+
+  it("returns feishu_contact_permission and does not send when contact scopes are forbidden", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      contact: { scopesStatus: 403, scopes: { code: 99991663, msg: "forbidden" } },
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.completeFeishuDirect({
+      text: "没权限",
+      idempotencyKey: "k-contact-permission",
+      target: "张三",
+    });
+    expect(result).toEqual({ ok: false, error: "feishu_contact_permission" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(JSON.stringify(result)).not.toContain(TOKEN);
+    expect(calls.some((call) => call.url.includes("/open-apis/im/v1/messages"))).toBe(false);
+  });
+
+  it("still rejects caller-supplied recipient ids and does not use contacts to honor them", async () => {
+    const { fetchImpl, calls } = feishuFetch({
+      contact: uniqueContactFixture([{ openId: CONTACT_OPEN_ID, name: "张三" }]),
+    });
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const asTarget = await orch.completeFeishuDirect({
+      text: "不要用 ID",
+      idempotencyKey: "k-id-still-rejected",
+      target: CONTACT_OPEN_ID,
+    });
+    expect(asTarget).toEqual({ ok: false, error: "target_invalid" });
+    expect(messageApiCalls(calls)).toHaveLength(0);
+    expect(contactApiCalls(calls)).toHaveLength(0);
   });
 });

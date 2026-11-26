@@ -67,7 +67,7 @@ wrangler d1 migrations apply RELAY_DB --remote
 ## MCP tool
 
 - `feishu_send_reply(relay_capability, text, format?, images?)` — bearer does **not** prove which Grok Bot called. With egress off, the tool records a dry-run and does not call Feishu. Markdown is a Feishu post `md` tag. Public https images are uploaded first.
-- `feishu_send_direct(text, idempotency_key, format?, images?, target?)` — proactive send, implemented but **not deployed** from this change. Caller may pass only a display name or alias, never recipient IDs. Server resolves targets from durable known sessions plus the binding allowlist, only for `pilot-jiang-sicheng`. Uses `POST /open-apis/im/v1/messages`. Does not consume `relay_capability`. If an inbound reply capability is still open, the tool is rejected. Requires D1 migration `0004_direct_targets.sql` before a future module swap.
+- `feishu_send_direct(text, idempotency_key, format?, images?, target?)` — proactive send for `pilot-jiang-sicheng` only. Caller may pass only a display name or alias, never recipient IDs. Server first resolves uniquely from durable known sessions plus the binding allowlist. Only when a provided `target` is `target_not_found` there, it may uniquely match `name` / returned `en_name` within the app contact scope (`tenant_access_token`; no official user-search API). Contact-by-name lookup is included in this Worker version; offline tests do not count as Feishu acceptance. Uses `POST /open-apis/im/v1/messages`. Does not consume `relay_capability`. If an inbound reply capability is still open, the tool is rejected. Requires D1 migration `0004_direct_targets.sql` (already applied with v36).
 
 ## Grok Bot (operator)
 
