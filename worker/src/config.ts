@@ -1,11 +1,14 @@
 import { parseBindingsDocument } from "./config-bindings";
 import type { Env } from "./env";
 import { parseLiveUntil } from "./lib/live-window";
+import type { DirectAllowTarget } from "./relay/direct-target";
 
 const boolFromEnv = (v: string | undefined, defaultValue: boolean): boolean => {
   if (v === undefined || v === "") return defaultValue;
   return v === "1" || v.toLowerCase() === "true" || v.toLowerCase() === "yes";
 };
+
+export type { DirectAllowTarget } from "./relay/direct-target";
 
 export type BindingConfig = {
   bindingId: string;
@@ -19,6 +22,8 @@ export type BindingConfig = {
   encryptKey?: string;
   verificationToken?: string;
   botOpenId?: string;
+  /** Server-side aliases only. IDs come from env names in the bindings document, never from MCP. */
+  directAllowlist?: DirectAllowTarget[];
 };
 
 export type RelayConfig = {
@@ -39,6 +44,8 @@ export type RelayConfig = {
    * null means missing or illegal, which stays closed.
    */
   liveUntilMs: number | null;
+  /** Pilot cap for feishu_send_direct. Defaults to 10 when omitted. */
+  directHourlyLimit?: number;
 };
 
 function cleanEnv(value: string | undefined): string | undefined {
@@ -80,6 +87,7 @@ function bindingsFromEnv(env: Env, bindingId: string): BindingConfig[] {
       feishuAppId: cleanEnv(env.PILOT_FEISHU_APP_ID) ?? "pilot-feishu-app-placeholder",
       feishuAppSecret: cleanEnv(env.PILOT_FEISHU_APP_SECRET),
       feishuDomain: env.PILOT_FEISHU_DOMAIN ?? "https://open.feishu.cn",
+      directAllowlist: [],
     },
   ];
 }

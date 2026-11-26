@@ -1,5 +1,7 @@
+import { directHourBucket } from "../lib/id";
+import type { KnownDirectTarget } from "../relay/direct-target";
 import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
-import type { OutboundClaim, RelayStore } from "./relay-store";
+import type { DirectOutboundClaim, DirectOutboundRecord, OutboundClaim, RelayStore } from "./relay-store";
 
 function rowToContext(row: Record<string, unknown>): RelayContext {
   return {
@@ -296,5 +298,168 @@ export class D1RelayStore implements RelayStore {
       status: rec.status as OutboundSendRecord["status"],
       atMs: Number(rec.at_ms),
     };
+  }
+
+  async upsertKnownDirectTarget(target: KnownDirectTarget): Promise<void> {
+    const displayName = target.displayName?.trim() || null;
+    await this.db
+      .prepare(
+        `INSERT INTO known_direct_targets (
+          binding_id, kind, receive_id, receive_id_type, display_name, chat_id, updated_at_ms
+        ) VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT(binding_id, kind, receive_id) DO UPDATE SET
+          receive_id_type = excluded.receive_id_type,
+          chat_id = COALESCE(excluded.chat_id, known_direct_targets.chat_id),
+          display_name = CASE
+            WHEN excluded.display_name IS NOT NULL AND excluded.display_name != '' THEN excluded.display_name
+            ELSE known_direct_targets.display_name
+          END,
+          updated_at_ms = excluded.updated_at_ms`
+      )
+      .bind(
+        target.bindingId,
+        target.kind,
+        target.receiveId,
+        target.receiveIdType,
+        displayName,
+        target.chatId ?? null,
+        target.updatedAtMs
+      )
+      .run();
+  }
+
+  async listKnownDirectTargets(bindingId: string): Promise<KnownDirectTarget[]> {
+    const { results } = await this.db
+      .prepare(`SELECT * FROM known_direct_targets WHERE binding_id = ?`)
+      .bind(bindingId)
+      .all<Record<string, unknown>>();
+    return (results ?? []).map((row) => ({
+      bindingId: String(row.binding_id),
+      kind: row.kind === "p2p" ? "p2p" : "group",
+      receiveId: String(row.receive_id),
+      receiveIdType: row.receive_id_type === "open_id" ? "open_id" : "chat_id",
+      displayName: row.display_name ? String(row.display_name) : undefined,
+      chatId: row.chat_id ? String(row.chat_id) : undefined,
+      updatedAtMs: Number(row.updated_at_ms),
+    }));
+  }
+
+  async hasOpenInboundCapability(bindingId: string, nowMs: number): Promise<boolean> {
+    const row = await this.db
+      .prepare(
+        `SELECT capability_token FROM capabilities
+         WHERE binding_id = ? AND reply_completed = 0 AND expires_at_ms > ?
+         LIMIT 1`
+      )
+      .bind(bindingId, nowMs)
+      .first();
+    return Boolean(row);
+  }
+
+  async tryClaimDirectOutbound(record: DirectOutboundRecord): Promise<DirectOutboundClaim> {
+    const prior = await this.getDirectOutbound(record.idempotencyKey);
+    if (prior) {
+      if (prior.status === "pending") {
+        if (record.atMs - prior.atMs < 60_000) return "in_flight";
+        return "unknown_outcome";
+      }
+      if (prior.status === "unknown") return "unknown_outcome";
+      if (prior.status === "failed") {
+        await this.db
+          .prepare(`UPDATE direct_outbound_records SET status = 'pending', at_ms = ? WHERE idempotency_key = ?`)
+          .bind(record.atMs, record.idempotencyKey)
+          .run();
+        return "claimed";
+      }
+      return "duplicate";
+    }
+    const res = await this.db
+      .prepare(
+        `INSERT OR IGNORE INTO direct_outbound_records (idempotency_key, binding_id, status, at_ms) VALUES (?,?,?,?)`
+      )
+      .bind(record.idempotencyKey, record.bindingId, "pending", record.atMs)
+      .run();
+    if ((res.meta.changes ?? 0) !== 1) {
+      const again = await this.getDirectOutbound(record.idempotencyKey);
+      if (again?.status === "pending") return "in_flight";
+      return "duplicate";
+    }
+    return "claimed";
+  }
+
+  async recordDirectOutbound(record: DirectOutboundRecord): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT OR REPLACE INTO direct_outbound_records (idempotency_key, binding_id, status, at_ms) VALUES (?,?,?,?)`
+      )
+      .bind(record.idempotencyKey, record.bindingId, record.status, record.atMs)
+      .run();
+  }
+
+  async getDirectOutbound(key: string): Promise<DirectOutboundRecord | undefined> {
+    const row = await this.db
+      .prepare(`SELECT * FROM direct_outbound_records WHERE idempotency_key = ?`)
+      .bind(key)
+      .first();
+    if (!row) return undefined;
+    const rec = row as Record<string, unknown>;
+    return {
+      idempotencyKey: String(rec.idempotency_key),
+      bindingId: String(rec.binding_id),
+      status: rec.status as DirectOutboundRecord["status"],
+      atMs: Number(rec.at_ms),
+    };
+  }
+
+  async reserveDirectHourly(bindingId: string, nowMs: number, limit: number): Promise<boolean> {
+    const hour = directHourBucket(nowMs);
+    await this.db
+      .prepare(
+        `INSERT INTO direct_send_hours (binding_id, hour_bucket, send_count) VALUES (?,?,0)
+         ON CONFLICT(binding_id, hour_bucket) DO NOTHING`
+      )
+      .bind(bindingId, hour)
+      .run();
+    const res = await this.db
+      .prepare(
+        `UPDATE direct_send_hours SET send_count = send_count + 1
+         WHERE binding_id = ? AND hour_bucket = ? AND send_count < ?`
+      )
+      .bind(bindingId, hour, limit)
+      .run();
+    return (res.meta.changes ?? 0) === 1;
+  }
+
+  async releaseDirectHourly(bindingId: string, nowMs: number): Promise<void> {
+    const hour = directHourBucket(nowMs);
+    await this.db
+      .prepare(
+        `UPDATE direct_send_hours SET send_count = send_count - 1
+         WHERE binding_id = ? AND hour_bucket = ? AND send_count > 0`
+      )
+      .bind(bindingId, hour)
+      .run();
+  }
+
+  async countDirectBeats(bindingId: string, receiveKey: string, sinceMs: number, nowMs: number): Promise<number> {
+    await this.db
+      .prepare(`DELETE FROM direct_send_beats WHERE at_ms < ?`)
+      .bind(nowMs - 2_000)
+      .run();
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM direct_send_beats
+         WHERE binding_id = ? AND receive_key = ? AND at_ms >= ? AND at_ms <= ?`
+      )
+      .bind(bindingId, receiveKey, sinceMs, nowMs)
+      .first<{ c: number }>();
+    return Number(row?.c ?? 0);
+  }
+
+  async addDirectBeat(bindingId: string, receiveKey: string, atMs: number): Promise<void> {
+    await this.db
+      .prepare(`INSERT INTO direct_send_beats (binding_id, receive_key, at_ms) VALUES (?,?,?)`)
+      .bind(bindingId, receiveKey, atMs)
+      .run();
   }
 }

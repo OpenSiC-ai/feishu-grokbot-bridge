@@ -1,5 +1,7 @@
+import { directHourBucket } from "../lib/id";
+import type { KnownDirectTarget } from "../relay/direct-target";
 import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
-import type { OutboundClaim, RelayStore } from "./relay-store";
+import type { DirectOutboundClaim, DirectOutboundRecord, OutboundClaim, RelayStore } from "./relay-store";
 
 /** In-memory store for worker unit tests (canonical semantics). */
 export class MemoryRelayStore implements RelayStore {
@@ -8,6 +10,10 @@ export class MemoryRelayStore implements RelayStore {
   private dispatchByKey = new Map<string, DispatchRecord>();
   private outboundByKey = new Map<string, OutboundSendRecord>();
   private conversationTurn = new Map<string, string[]>();
+  private knownDirect = new Map<string, KnownDirectTarget>();
+  private directOutbound = new Map<string, DirectOutboundRecord>();
+  private directHourly = new Map<string, number>();
+  private directBeats = new Map<string, number[]>();
 
   conversationKey(bindingId: string, chatId: string, senderOpenId: string, rootId?: string): string {
     return `${bindingId}:${chatId}:${rootId ?? "root"}:${senderOpenId}`;
@@ -150,5 +156,85 @@ export class MemoryRelayStore implements RelayStore {
     for (const [k, exp] of this.inboundDedup) {
       if (exp <= nowMs) this.inboundDedup.delete(k);
     }
+  }
+
+  async upsertKnownDirectTarget(target: KnownDirectTarget): Promise<void> {
+    const key = `${target.bindingId}:${target.kind}:${target.receiveId}`;
+    const prior = this.knownDirect.get(key);
+    const displayName = target.displayName?.trim() || prior?.displayName;
+    this.knownDirect.set(key, {
+      ...target,
+      displayName: displayName || undefined,
+      chatId: target.chatId || prior?.chatId,
+    });
+  }
+
+  async listKnownDirectTargets(bindingId: string): Promise<KnownDirectTarget[]> {
+    return [...this.knownDirect.values()].filter((item) => item.bindingId === bindingId);
+  }
+
+  async hasOpenInboundCapability(bindingId: string, nowMs: number): Promise<boolean> {
+    for (const ctx of this.capabilities.values()) {
+      if (ctx.bindingId === bindingId && !ctx.replyCompleted && ctx.expiresAtMs > nowMs) return true;
+    }
+    return false;
+  }
+
+  async tryClaimDirectOutbound(record: DirectOutboundRecord): Promise<DirectOutboundClaim> {
+    const prior = this.directOutbound.get(record.idempotencyKey);
+    if (prior) {
+      if (prior.status === "pending") {
+        if (record.atMs - prior.atMs < 60_000) return "in_flight";
+        return "unknown_outcome";
+      }
+      if (prior.status === "unknown") return "unknown_outcome";
+      if (prior.status === "failed") {
+        this.directOutbound.set(record.idempotencyKey, { ...record, status: "pending" });
+        return "claimed";
+      }
+      return "duplicate";
+    }
+    this.directOutbound.set(record.idempotencyKey, { ...record, status: "pending" });
+    return "claimed";
+  }
+
+  async recordDirectOutbound(record: DirectOutboundRecord): Promise<void> {
+    this.directOutbound.set(record.idempotencyKey, record);
+  }
+
+  async getDirectOutbound(key: string): Promise<DirectOutboundRecord | undefined> {
+    return this.directOutbound.get(key);
+  }
+
+  async reserveDirectHourly(bindingId: string, nowMs: number, limit: number): Promise<boolean> {
+    const key = `${bindingId}:${directHourBucket(nowMs)}`;
+    const current = this.directHourly.get(key) ?? 0;
+    if (current >= limit) return false;
+    this.directHourly.set(key, current + 1);
+    return true;
+  }
+
+  async releaseDirectHourly(bindingId: string, nowMs: number): Promise<void> {
+    const key = `${bindingId}:${directHourBucket(nowMs)}`;
+    const current = this.directHourly.get(key) ?? 0;
+    if (current <= 1) this.directHourly.delete(key);
+    else this.directHourly.set(key, current - 1);
+  }
+
+  async countDirectBeats(bindingId: string, receiveKey: string, sinceMs: number, nowMs: number): Promise<number> {
+    const key = `${bindingId}:${receiveKey}`;
+    const beats = (this.directBeats.get(key) ?? []).filter((at) => at >= sinceMs && at <= nowMs);
+    this.directBeats.set(key, beats);
+    return beats.length;
+  }
+
+  async addDirectBeat(bindingId: string, receiveKey: string, atMs: number): Promise<void> {
+    const key = `${bindingId}:${receiveKey}`;
+    const beats = this.directBeats.get(key) ?? [];
+    beats.push(atMs);
+    this.directBeats.set(
+      key,
+      beats.filter((at) => at >= atMs - 2_000)
+    );
   }
 }

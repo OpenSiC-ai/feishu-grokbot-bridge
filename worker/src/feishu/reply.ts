@@ -12,6 +12,8 @@ export type FeishuSendResult = {
   feishuMessageId?: string;
   /** Text stored as the assistant turn. Image URLs are replaced with image keys. */
   storedText?: string;
+  /** Chat id returned by the send-message API, when present. */
+  chatId?: string;
   error?: string;
   /** Set when the reply may have reached Feishu. Callers must not send again. */
   outcome?: "unknown";

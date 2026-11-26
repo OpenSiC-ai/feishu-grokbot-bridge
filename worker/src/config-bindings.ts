@@ -1,4 +1,5 @@
 import type { BindingConfig } from "./config";
+import { CHAT_ID_RE, OPEN_ID_RE, looksLikeRecipientId, normalizeTargetName, type DirectAllowTarget } from "./relay/direct-target";
 
 const BINDING_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const APP_ID_RE = /^cli_[A-Za-z0-9]{4,64}$/;
@@ -88,6 +89,8 @@ function readBinding(
   }
   const grokBotId = row.grok_bot_id;
   if (grokBotId !== undefined && typeof grokBotId !== "string") return { ok: false, error: "bindings_json_invalid" };
+  const allowlist = parseDirectAllowlist(row.direct_allowlist, env);
+  if (!allowlist.ok) return allowlist;
   return {
     ok: true,
     binding: {
@@ -101,8 +104,59 @@ function readBinding(
       feishuAppSecret: lookup(env, names.app_secret),
       encryptKey: lookup(env, names.encrypt_key),
       verificationToken: lookup(env, names.verification_token),
+      directAllowlist: allowlist.targets,
     },
   };
+}
+
+const LITERAL_ID_KEYS = ["open_id", "chat_id", "receive_id", "user_id", "union_id", "bot_id", "message_id"];
+
+function parseDirectAllowlist(
+  raw: unknown,
+  env: Record<string, string | undefined>
+): { ok: true; targets: DirectAllowTarget[] } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, targets: [] };
+  if (!Array.isArray(raw) || raw.length > 50) return { ok: false, error: "bindings_json_invalid" };
+  const targets: DirectAllowTarget[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return { ok: false, error: "bindings_json_invalid" };
+    const row = item as Record<string, unknown>;
+    if (LITERAL_ID_KEYS.some((key) => typeof row[key] === "string")) {
+      return { ok: false, error: "bindings_direct_id_forbidden" };
+    }
+    const alias = row.alias;
+    const kind = row.kind;
+    if (typeof alias !== "string" || typeof kind !== "string") return { ok: false, error: "bindings_json_invalid" };
+    const normalized = normalizeTargetName(alias);
+    if (!normalized || looksLikeRecipientId(alias) || (kind !== "p2p" && kind !== "group")) {
+      return { ok: false, error: "bindings_json_invalid" };
+    }
+    if (seen.has(normalized)) return { ok: false, error: "bindings_direct_alias_duplicate" };
+    seen.add(normalized);
+    if (kind === "p2p") {
+      const envName = row.open_id_env;
+      if (typeof envName !== "string" || !ENV_NAME_RE.test(envName)) return { ok: false, error: "bindings_json_invalid" };
+      const receiveId = lookup(env, envName);
+      if (!receiveId) continue;
+      if (!OPEN_ID_RE.test(receiveId)) return { ok: false, error: "bindings_direct_id_invalid" };
+      targets.push({ alias: alias.normalize("NFC").trim().replace(/\s+/g, " "), kind, receiveIdType: "open_id", receiveId });
+      continue;
+    }
+    const envName = row.chat_id_env;
+    if (typeof envName !== "string" || !ENV_NAME_RE.test(envName)) return { ok: false, error: "bindings_json_invalid" };
+    const receiveId = lookup(env, envName);
+    if (!receiveId) continue;
+    if (!CHAT_ID_RE.test(receiveId)) return { ok: false, error: "bindings_direct_id_invalid" };
+    targets.push({
+      alias: alias.normalize("NFC").trim().replace(/\s+/g, " "),
+      kind,
+      receiveIdType: "chat_id",
+      receiveId,
+      chatId: receiveId,
+    });
+  }
+  return { ok: true, targets };
 }
 
 function allowedDomain(domain: unknown): domain is string {

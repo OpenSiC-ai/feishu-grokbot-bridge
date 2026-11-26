@@ -82,3 +82,21 @@ message.text 为空时不要调用工具。工具返回失败，或结果不明�
 图片上传需要 Aaron 在飞书应用里发布普通权限 `im:resource:upload`（上传文件 V2）。不要为此改开更宽的 `im:resource` 或 `im:message`。没有这项权限时，带图片的回复会失败并且不发出，纯文本和 Markdown 仍只靠已有的 `im:message:send_as_bot`。不需要新 Secret。
 
 还没覆盖：Grok 自己生成、但没有放进 `feishu_send_reply` 的图片字节；视频和文件；飞书卡片；@ 人；分辨率超限要等飞书拒绝。离线测试不是飞书界面验收。
+
+## 主动发送（尚未上线）
+
+代码里新增了 MCP 工具 `feishu_send_direct`，与现有 `feishu_send_reply` 并存。这一节描述仓库里的实现语义，不是已经部署或已经飞书验收。
+
+`feishu_send_reply` 仍然只用于飞书入站叫醒的这一轮：必须带 `relay_capability`，目标是 capability 里的入站消息，走[回复消息](https://open.feishu.cn/document/server-docs/im-v1/message/reply)，同一 capability 只能成功出站一次。不要改这个语义，也不要改现有入站 webhook 例程的主路径。
+
+`feishu_send_direct` 用于没有本轮飞书入站时，由蒋思橙在 Grok 对话或一条不依赖飞书事件的例程里主动发消息。它走官方[发送消息](https://open.feishu.cn/document/server-docs/im-v1/message/create?lang=zh-CN)：`POST /open-apis/im/v1/messages`。单聊的 `receive_id_type` 是 `open_id`，群是 `chat_id`，接收人标识只由服务端填入。权限仍只用已有的 `im:message:send_as_bot`，不要开通更宽的 `im:message`、群全量收消息或批量发送、通讯录搜索权限。
+
+入参是必填 `text`、必填 `idempotency_key`，以及可选的 `format` / `images` / `target`。Markdown 和图片复用已验收的出站逻辑。`idempotency_key` 会映射到飞书 `uuid`（1 小时去重），中继自己再按绑定做更长窗口幂等，同一 key 不会发出两条。调用方不能传 `chat_id`、`open_id`、`bot_id`、`message_id`、`union_id`、`user_id`。本工具不依赖、不消费、不延长 `relay_capability`。若当前试点绑定上还有未完成回复的有效 capability（入站回复仍在进行），调用会被拒绝，应改用 `feishu_send_reply`。
+
+`target` 只能是显示名或绑定白名单里的别名。匹配前会做 Unicode NFC、去掉首尾空格、把连续空白收成一个空格，再按 `en-US` 大小写不敏感比较，必须整词唯一匹配。对不上、对上多个、或 `target` 看起来像飞书 ID，都会失败关闭，不会让模型挑选 ID。省略 `target` 时，仅当该试点绑定 `pilot-jiang-sicheng` 当前只有一个可发目标（已知会话和白名单合并去重后）才会发送；0 个或超过 1 个都失败关闭。白名单之外、从未入站记录过的陌生人不发。机器人不在的群，飞书会拒绝，中继失败关闭。
+
+已知会话在入站时写入耐久表，不依赖 15 分钟过期的 capability：单聊记下 `(binding_id, sender_open_id, chat_id, display_name)`，群在机器人已收到该群 @（因而已在群内）时记下 `(binding_id, chat_id, 显示名)`。飞书入站事件常常不含显示名；没有名字的已知会话仍可在「唯一可发目标」时省略 `target` 发送，但要用名字点名，需要入站里出现了显示名，或使用绑定级白名单别名。白名单写在绑定配置的 `direct_allowlist` 里，别名对应的 ID 只能通过环境变量名引入（`open_id_env` / `chat_id_env`），不能把原始 ID 写进绑定文档，也不能由 MCP 调用方写入。现网如果还没有白名单项，解析按空白名单处理。
+
+出站仍受现有开关和 `RELAY_LIVE_UNTIL_MS` 约束（等于截止时刻算关闭）。另外每绑定每小时最多 10 条主动发送，并遵守官方同一用户 5 QPS。MCP bearer 不能证明是哪个 Grok Bot 在调用，所以目标解析必须在服务端完成，范围锁在 `pilot-jiang-sicheng`。
+
+上线前需要：先把 D1 migration `0004_direct_targets.sql` 应用到生产库，再换模块，并另经确认后打开出站窗口。离线测试通过不等于飞书可见验收。

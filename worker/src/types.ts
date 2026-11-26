@@ -80,4 +80,8 @@ export type ParsedFeishuMessage = {
   rootId?: string;
   parentId?: string;
   tenantKey?: string;
+  /** Present only when the inbound event includes a display name. Never an ID. */
+  senderName?: string;
+  /** Present only when the inbound event includes a group display name. Never an ID. */
+  chatName?: string;
 };

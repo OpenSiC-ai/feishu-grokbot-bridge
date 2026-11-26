@@ -1,5 +1,6 @@
 import { fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
 import type { RelayOrchestrator } from "../relay/orchestrator";
+import { forbiddenRecipientFields } from "../relay/direct-target";
 
 const FEISHU_SEND_REPLY_INPUT = {
   type: "object" as const,
@@ -39,6 +40,46 @@ const FEISHU_SEND_REPLY_INPUT = {
   required: ["relay_capability", "text"],
 };
 
+const FEISHU_SEND_DIRECT_INPUT = {
+  type: "object" as const,
+  additionalProperties: false,
+  properties: {
+    text: {
+      type: "string",
+      description:
+        "要主动发出的正文。普通句子按纯文本发送。含 Markdown 时改为飞书富文本 md 渲染。图片写成 ![说明](https://公网地址)。可以是空字符串，但那时必须带 images。",
+    },
+    idempotency_key: {
+      type: "string",
+      description: "必填。用于去重。同一 key 不会发出第二条。不要把接收人 ID 写在这里。",
+    },
+    format: {
+      type: "string",
+      enum: ["auto", "text", "markdown"],
+      description: "不传是 auto。text 强制纯文本（没有图片时）。markdown 强制富文本。",
+    },
+    images: {
+      type: "array",
+      maxItems: 4,
+      description: "可选图片。每项用 https URL 或已经上传的 image_key。不要传本地路径。",
+      items: {
+        type: "object",
+        properties: {
+          url: { type: "string" },
+          image_key: { type: "string" },
+          alt: { type: "string" },
+        },
+      },
+    },
+    target: {
+      type: "string",
+      description:
+        "可选。只能填显示名或白名单别名，例如一个人的名字或一个群名。不要填 chat_id、open_id、bot_id、message_id、union_id 或 user_id。省略时，仅当当前试点绑定只有一个可发目标才会发送。",
+    },
+  },
+  required: ["text", "idempotency_key"],
+};
+
 type ReplyImageArg = { url?: string; image_key?: string; alt?: string };
 
 export function buildMcpServer(orchestrator: RelayOrchestrator): McpServer {
@@ -66,6 +107,40 @@ export function buildMcpServer(orchestrator: RelayOrchestrator): McpServer {
         text: text.trim(),
         format,
         images: normalizeImages(images),
+      });
+      return {
+        content: [{ type: "text", text: JSON.stringify(result) }],
+        isError: !result.ok,
+      };
+    }
+  );
+
+  server.registerTool(
+    "feishu_send_direct",
+    {
+      description:
+        "在没有本轮飞书入站时，主动发一条消息到试点绑定里已记录或白名单中的单聊或群。只认显示名或别名，不能传 chat_id、open_id、bot_id 或 message_id。若这次运行的输入里已有有效的 relay_capability，不要调用本工具，改用 feishu_send_reply。本工具不消费 capability。尚未上线部署前，出站开关关闭时只会 dry-run。",
+      inputSchema: fromJsonSchema<{
+        text: string;
+        idempotency_key: string;
+        format?: "auto" | "text" | "markdown";
+        images?: ReplyImageArg[];
+        target?: string;
+      }>(FEISHU_SEND_DIRECT_INPUT),
+    },
+    async (raw) => {
+      const forbidden = forbiddenRecipientFields(raw as Record<string, unknown>);
+      if (forbidden.length) {
+        const result = { ok: false, error: "unexpected_recipient_field" };
+        return { content: [{ type: "text", text: JSON.stringify(result) }], isError: true };
+      }
+      const { text, idempotency_key, format, images, target } = raw;
+      const result = await orchestrator.completeFeishuDirect({
+        text: text.trim(),
+        idempotencyKey: idempotency_key,
+        format,
+        images: normalizeImages(images),
+        target,
       });
       return {
         content: [{ type: "text", text: JSON.stringify(result) }],

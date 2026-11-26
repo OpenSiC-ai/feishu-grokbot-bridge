@@ -12,10 +12,13 @@ type MessageEventShape = {
     root_id?: string;
     parent_id?: string;
     mentions?: Mention[];
+    chat_name?: string;
+    name?: string;
   };
   sender?: {
     sender_id?: { open_id?: string };
     tenant_key?: string;
+    name?: string;
   };
 };
 
@@ -74,6 +77,16 @@ export function parseImMessageReceiveV1(data: unknown, botOpenId: string): Parse
       mentionedBot,
       rootId: message.root_id || undefined,
       parentId: message.parent_id || undefined,
+      senderName: optionalDisplayName(event.sender?.name),
+      chatName: optionalDisplayName(message.chat_name ?? message.name),
     },
   };
+}
+
+function optionalDisplayName(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.normalize("NFC").trim().replace(/\s+/g, " ");
+  if (!trimmed) return undefined;
+  if (/^(ou_|oc_|om_|on_|cli_|ud_)[A-Za-z0-9_-]{3,}$/i.test(trimmed)) return undefined;
+  return trimmed;
 }

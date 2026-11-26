@@ -1,6 +1,16 @@
+import type { KnownDirectTarget } from "../relay/direct-target";
 import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
 
 export type OutboundClaim = "claimed" | "duplicate" | "in_flight" | "capability_consumed" | "unknown_outcome";
+
+export type DirectOutboundClaim = "claimed" | "duplicate" | "in_flight" | "unknown_outcome";
+
+export type DirectOutboundRecord = {
+  idempotencyKey: string;
+  bindingId: string;
+  status: "pending" | "sent" | "duplicate" | "dry_run" | "failed" | "unknown";
+  atMs: number;
+};
 
 export interface RelayStore {
   putContext(ctx: RelayContext): Promise<void>;
@@ -50,4 +60,18 @@ export interface RelayStore {
   tryClaimOutbound(record: OutboundSendRecord): Promise<OutboundClaim>;
   recordOutbound(record: OutboundSendRecord): Promise<void>;
   getOutbound(key: string): Promise<OutboundSendRecord | undefined>;
+}
+
+  upsertKnownDirectTarget(target: KnownDirectTarget): Promise<void>;
+  listKnownDirectTargets(bindingId: string): Promise<KnownDirectTarget[]>;
+  hasOpenInboundCapability(bindingId: string, nowMs: number): Promise<boolean>;
+
+  tryClaimDirectOutbound(record: DirectOutboundRecord): Promise<DirectOutboundClaim>;
+  recordDirectOutbound(record: DirectOutboundRecord): Promise<void>;
+  getDirectOutbound(key: string): Promise<DirectOutboundRecord | undefined>;
+
+  reserveDirectHourly(bindingId: string, nowMs: number, limit: number): Promise<boolean>;
+  releaseDirectHourly(bindingId: string, nowMs: number): Promise<void>;
+  countDirectBeats(bindingId: string, receiveKey: string, sinceMs: number, nowMs: number): Promise<number>;
+  addDirectBeat(bindingId: string, receiveKey: string, atMs: number): Promise<void>;
 }

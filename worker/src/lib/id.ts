@@ -25,3 +25,10 @@ export function dispatchDedupKey(feishuAppId: string, messageId: string): string
 export function outboundDedupKey(capabilityToken: string): string {
   return `out:${capabilityToken}:single`;
 }
+export function directOutboundDedupKey(bindingId: string, idempotencyKey: string): string {
+  return `direct:${bindingId}:${idempotencyKey}`;
+}
+
+export function directHourBucket(nowMs: number): number {
+  return Math.floor(nowMs / 3_600_000);
+}
