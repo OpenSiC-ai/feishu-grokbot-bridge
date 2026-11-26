@@ -1,0 +1,162 @@
+import { fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
+import type { RelayOrchestrator } from "../relay/orchestrator";
+import { forbiddenRecipientFields } from "../relay/direct-target";
+
+const FEISHU_SEND_REPLY_INPUT = {
+  type: "object" as const,
+  properties: {
+    relay_capability: {
+      type: "string",
+      description: "这次飞书入站 JSON 开头的 relay_capability，原样传入。",
+    },
+    text: {
+      type: "string",
+      description:
+        "回复正文。普通句子按纯文本发送。含 Markdown 时改为飞书富文本 md 渲染。图片写成 ![说明](https://公网地址)。可以是空字符串，但那时必须带 images。",
+    },
+    format: {
+      type: "string",
+      enum: ["auto", "text", "markdown"],
+      description: "不传是 auto。text 强制纯文本（没有图片时）。markdown 强制富文本。",
+    },
+    images: {
+      type: "array",
+      maxItems: 4,
+      description: "可选图片。每项用 https URL 或已经上传的 image_key。不要传本地路径。",
+      items: {
+        type: "object",
+        properties: {
+          url: { type: "string" },
+          image_key: { type: "string" },
+          alt: { type: "string" },
+        },
+      },
+    },
+    idempotency_key: {
+      type: "string",
+      description: "忽略。出站去重只看 capability。",
+    },
+  },
+  required: ["relay_capability", "text"],
+};
+
+const FEISHU_SEND_DIRECT_INPUT = {
+  type: "object" as const,
+  additionalProperties: false,
+  properties: {
+    text: {
+      type: "string",
+      description:
+        "要主动发出的正文。普通句子按纯文本发送。含 Markdown 时改为飞书富文本 md 渲染。图片写成 ![说明](https://公网地址)。可以是空字符串，但那时必须带 images。",
+    },
+    idempotency_key: {
+      type: "string",
+      description: "必填。用于去重。同一 key 不会发出第二条。不要把接收人 ID 写在这里。",
+    },
+    format: {
+      type: "string",
+      enum: ["auto", "text", "markdown"],
+      description: "不传是 auto。text 强制纯文本（没有图片时）。markdown 强制富文本。",
+    },
+    images: {
+      type: "array",
+      maxItems: 4,
+      description: "可选图片。每项用 https URL 或已经上传的 image_key。不要传本地路径。",
+      items: {
+        type: "object",
+        properties: {
+          url: { type: "string" },
+          image_key: { type: "string" },
+          alt: { type: "string" },
+        },
+      },
+    },
+    target: {
+      type: "string",
+      description:
+        "可选。只能填显示名或白名单别名，例如一个人的名字或一个群名。不要填 chat_id、open_id、bot_id、message_id、union_id 或 user_id。省略时，仅当当前试点绑定只有一个可发目标才会发送。",
+    },
+  },
+  required: ["text", "idempotency_key"],
+};
+
+type ReplyImageArg = { url?: string; image_key?: string; alt?: string };
+
+export function buildMcpServer(orchestrator: RelayOrchestrator): McpServer {
+  const server = new McpServer({
+    name: "feishu-grokbot-bridge",
+    version: "0.2.0-pilot",
+  });
+
+  server.registerTool(
+    "feishu_send_reply",
+    {
+      description:
+        "把回复发回触发这次运行的飞书会话。只认 relay_capability，不能改传 chat_id、open_id 或 bot_id。text 里的 Markdown 会渲染；https 图片会先上传再显示。",
+      inputSchema: fromJsonSchema<{
+        relay_capability: string;
+        text: string;
+        format?: "auto" | "text" | "markdown";
+        images?: ReplyImageArg[];
+        idempotency_key?: string;
+      }>(FEISHU_SEND_REPLY_INPUT),
+    },
+    async ({ relay_capability, text, format, images }) => {
+      const result = await orchestrator.completeFeishuReply({
+        capabilityToken: relay_capability,
+        text: text.trim(),
+        format,
+        images: normalizeImages(images),
+      });
+      return {
+        content: [{ type: "text", text: JSON.stringify(result) }],
+        isError: !result.ok,
+      };
+    }
+  );
+
+  server.registerTool(
+    "feishu_send_direct",
+    {
+      description:
+        "主动发一条消息到试点绑定的单聊或群。只认显示名或别名，不能传 chat_id、open_id、bot_id 或 message_id。先在已知会话和白名单里做唯一匹配；只有提供了 target 且未命中时，服务端才同时按通讯录人名和机器人已加入群的显示名做唯一匹配，两路合并后再决定。若要回复当前这条飞书入站对话，必须用 feishu_send_reply，不要省略 target 或把 target 设成当前对话。若提供了 target 且唯一命中的是另一个人或另一个群，即使本轮已有有效的 relay_capability，也可以调用本工具；本工具不消费、不清除该 capability，之后仍应对当前对话调用 feishu_send_reply。此交叉会话规则尚未部署；出站开关关闭时只会 dry-run。",
+      inputSchema: fromJsonSchema<{
+        text: string;
+        idempotency_key: string;
+        format?: "auto" | "text" | "markdown";
+        images?: ReplyImageArg[];
+        target?: string;
+      }>(FEISHU_SEND_DIRECT_INPUT),
+    },
+    async (raw) => {
+      const forbidden = forbiddenRecipientFields(raw as Record<string, unknown>);
+      if (forbidden.length) {
+        const result = { ok: false, error: "unexpected_recipient_field" };
+        return { content: [{ type: "text", text: JSON.stringify(result) }], isError: true };
+      }
+      const { text, idempotency_key, format, images, target } = raw;
+      const result = await orchestrator.completeFeishuDirect({
+        text: text.trim(),
+        idempotencyKey: idempotency_key,
+        format,
+        images: normalizeImages(images),
+        target,
+      });
+      return {
+        content: [{ type: "text", text: JSON.stringify(result) }],
+        isError: !result.ok,
+      };
+    }
+  );
+
+  return server;
+}
+
+function normalizeImages(images: ReplyImageArg[] | undefined): ReplyImageArg[] | undefined {
+  if (!images) return undefined;
+  return images.map((image) => ({
+    url: typeof image?.url === "string" ? image.url : undefined,
+    image_key: typeof image?.image_key === "string" ? image.image_key : undefined,
+    alt: typeof image?.alt === "string" ? image.alt : undefined,
+  }));
+}

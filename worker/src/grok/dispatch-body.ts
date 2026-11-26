@@ -1,0 +1,103 @@
+import type { ChatKind, GrokWebhookDispatchBody } from "../types";
+
+/**
+ * Recent turns stay verbatim. Older turns are not sent in full.
+ * Count and character budgets apply only to the verbatim tail.
+ * The dropped head is compressed into message.earlier_summary, which is capped separately
+ * and serialized after the gate fields.
+ */
+export const PRIOR_TURNS_MAX_COUNT = 12;
+export const PRIOR_TURNS_MAX_CHARS = 6_000;
+export const PRIOR_SUMMARY_MAX_CHARS = 400;
+const SNIPPET_CHARS = 48;
+
+export function boundDispatchHistory(turns: string[]): {
+  prior_turns?: string[];
+  earlier_summary?: string;
+} {
+  if (turns.length === 0) return {};
+  const kept: string[] = [];
+  let chars = 0;
+  let taken = 0;
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    if (taken >= PRIOR_TURNS_MAX_COUNT) break;
+    const line = turns[index] ?? "";
+    if (taken > 0 && chars + line.length > PRIOR_TURNS_MAX_CHARS) break;
+    const piece = line.length > PRIOR_TURNS_MAX_CHARS ? `${line.slice(0, PRIOR_TURNS_MAX_CHARS)}…` : line;
+    kept.push(piece);
+    chars += piece.length;
+    taken += 1;
+  }
+  kept.reverse();
+  const dropped = turns.slice(0, turns.length - taken);
+  const earlier = dropped.length > 0 ? summarizeDropped(dropped) : undefined;
+  return {
+    prior_turns: kept.length ? kept : undefined,
+    earlier_summary: earlier,
+  };
+}
+
+function summarizeDropped(dropped: string[]): string {
+  const prefix = "更早对话摘要：";
+  const parts: string[] = [];
+  for (const line of dropped) {
+    const split = line.indexOf(":");
+    const role = split > 0 ? line.slice(0, split) : "turn";
+    const text = (split > 0 ? line.slice(split + 1) : line).replace(/\s+/g, " ").trim();
+    const snippet = `${role}:${text.slice(0, SNIPPET_CHARS)}`;
+    const next = parts.length === 0 ? snippet : `${parts.join("；")}；${snippet}`;
+    if (prefix.length + next.length > PRIOR_SUMMARY_MAX_CHARS) break;
+    parts.push(snippet);
+  }
+  let summary = prefix + parts.join("；");
+  if (parts.length < dropped.length) {
+    const withMark = `${summary}…`;
+    summary = withMark.length <= PRIOR_SUMMARY_MAX_CHARS ? withMark : `${summary.slice(0, PRIOR_SUMMARY_MAX_CHARS - 1)}…`;
+  }
+  return summary.slice(0, PRIOR_SUMMARY_MAX_CHARS);
+}
+
+export function buildGrokDispatchBody(args: {
+  capabilityToken: string;
+  correlationId: string;
+  bindingId: string;
+  grokBotId?: string;
+  feishuAppId: string;
+  chatId: string;
+  chatKind: ChatKind;
+  messageId: string;
+  senderOpenId: string;
+  tenantKey?: string;
+  mentionedBot: boolean;
+  text: string;
+  priorTurns: string[];
+  groupRecent?: GrokWebhookDispatchBody["message"]["group_recent"];
+  repliedTo?: GrokWebhookDispatchBody["message"]["replied_to"];
+  groupHistoryError?: GrokWebhookDispatchBody["message"]["group_history_error"];
+}): GrokWebhookDispatchBody {
+  const history = boundDispatchHistory(args.priorTurns);
+  const message: GrokWebhookDispatchBody["message"] = { text: args.text };
+  if (history.earlier_summary) message.earlier_summary = history.earlier_summary;
+  if (history.prior_turns) message.prior_turns = history.prior_turns;
+  if (args.groupRecent?.length) message.group_recent = args.groupRecent;
+  if (args.repliedTo) message.replied_to = args.repliedTo;
+  if (args.groupHistoryError) message.group_history_error = args.groupHistoryError;
+  return {
+    relay_capability: args.capabilityToken,
+    correlation_id: args.correlationId,
+    relay_version: "0.1",
+    event: "feishu.message",
+    binding_id: args.bindingId,
+    grok_bot_id: args.grokBotId,
+    feishu: {
+      app_id: args.feishuAppId,
+      chat_id: args.chatId,
+      chat_kind: args.chatKind,
+      message_id: args.messageId,
+      sender_open_id: args.senderOpenId,
+      tenant_key: args.tenantKey,
+      mentioned_bot: args.mentionedBot,
+    },
+    message,
+  };
+}

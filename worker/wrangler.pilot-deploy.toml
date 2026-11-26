@@ -1,0 +1,19 @@
+# Not the production deploy path. Wrangler 4.166 still PATCHes script-settings
+# observability to {enabled:false} when this block is omitted, and would turn
+# logs on if enabled=true were set. Current production observability is null
+# and logpush is false. --keep-vars does not preserve that.
+# Use connector/deploy-worker.sh instead. Do not run
+# `wrangler deploy` against this file if logs must stay unchanged.
+# No secrets. No plaintext vars. No routes. No observability block.
+
+name = "feishu-grokbot-relay-pilot"
+main = "src/index.ts"
+compatibility_date = "2025-10-11"
+compatibility_flags = ["nodejs_compat"]
+
+workers_dev = true
+
+[[d1_databases]]
+binding = "RELAY_DB"
+database_name = "feishu-grokbot-relay-pilot"
+database_id = "e8c7cc95-6fa1-4f23-be29-41769e80d23c"

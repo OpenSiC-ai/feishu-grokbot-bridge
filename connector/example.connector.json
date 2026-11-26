@@ -1,0 +1,38 @@
+{
+  "schema": "opensic.feishu_connector/v1",
+  "role": "end_user_pairing_template",
+  "replace_before_use": true,
+  "note": "未替换模板。不要写入 Secret 值，也不要改回任何已有试点的 binding 或 Bot id。校验器对这份文件必须失败。一个中继可以收多条这样的配对；终端用户不另建 Worker 或 D1。",
+  "bindings": [
+    {
+      "binding_id": "replace-binding-one",
+      "grok_bot_id": "00000000-0000-4000-8000-000000000001",
+      "feishu_app_id": "cli_replaceappone",
+      "feishu_domain": "https://open.feishu.cn",
+      "bot_open_id": "ou_replacebotone",
+      "event_path": "/feishu/replace-binding-one/events",
+      "secret_env": {
+        "app_secret": "REPLACE_APP_SECRET_ONE",
+        "encrypt_key": "REPLACE_ENCRYPT_KEY_ONE",
+        "verification_token": "REPLACE_VERIFICATION_TOKEN_ONE",
+        "grok_webhook_url": "REPLACE_GROK_WEBHOOK_URL_ONE",
+        "grok_webhook_bearer": "REPLACE_GROK_WEBHOOK_BEARER_ONE"
+      }
+    },
+    {
+      "binding_id": "replace-binding-two",
+      "grok_bot_id": "00000000-0000-4000-8000-000000000002",
+      "feishu_app_id": "cli_replaceapptwo",
+      "feishu_domain": "https://open.feishu.cn",
+      "bot_open_id": "ou_replacebottwo",
+      "event_path": "/feishu/replace-binding-two/events",
+      "secret_env": {
+        "app_secret": "REPLACE_APP_SECRET_TWO",
+        "encrypt_key": "REPLACE_ENCRYPT_KEY_TWO",
+        "verification_token": "REPLACE_VERIFICATION_TOKEN_TWO",
+        "grok_webhook_url": "REPLACE_GROK_WEBHOOK_URL_TWO",
+        "grok_webhook_bearer": "REPLACE_GROK_WEBHOOK_BEARER_TWO"
+      }
+    }
+  ]
+}

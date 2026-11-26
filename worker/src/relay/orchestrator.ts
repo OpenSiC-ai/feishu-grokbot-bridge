@@ -1,0 +1,664 @@
+import type { BindingConfig, RelayConfig } from "../config";
+import { addThinkingReaction, deleteMessageReaction, type ReactionIdDiagnostic } from "../feishu/reaction";
+import type { ReplyFormat, ReplyImageInput } from "../feishu/outbound-content";
+import { planOutboundReply } from "../feishu/outbound-content";
+import { lookupContactUserByName } from "../feishu/contact-lookup";
+import { lookupJoinedChatByName } from "../feishu/joined-chat-lookup";
+import { loadGroupMentionContext } from "../feishu/group-history";
+import { mergeContactAndJoinedChatLookups } from "./merge-direct-lookups";
+import { sendFeishuComposedDirect } from "../feishu/direct-send";
+import { sendFeishuComposedReply } from "../feishu/reply";
+import { buildGrokDispatchBody } from "../grok/dispatch-body";
+import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
+import { feishuEgressLive, grokDispatchLive, wantsFeishuEgress } from "../lib/egress";
+import { safeJsonForLog } from "../lib/redact";
+import {
+  dispatchDedupKey,
+  inboundDedupKey,
+  newCapabilityToken,
+  newCorrelationId,
+  directOutboundDedupKey,
+  outboundDedupKey,
+} from "../lib/id";
+import type { RelayStore } from "../store/relay-store";
+import {
+  CHAT_ID_RE,
+  DIRECT_SEND_HOURLY_LIMIT,
+  DIRECT_SEND_QPS_WINDOW_MS,
+  DIRECT_SEND_USER_QPS,
+  OPEN_ID_RE,
+  PILOT_DIRECT_BINDING_ID,
+  resolveDirectTarget,
+  targetIdentity,
+  targetMatchesOpenInbound,
+  type KnownDirectTarget,
+  type ResolvedDirectTarget,
+} from "./direct-target";
+import type { ParsedFeishuMessage, RelayContext } from "../types";
+
+export type RelayOrchestratorDeps = {
+  config: RelayConfig;
+  store: RelayStore;
+  now?: () => number;
+  fetchImpl?: typeof fetch;
+  /** Keep work alive after the Feishu callback returns. Ingress must not await the reaction. */
+  defer?: (task: Promise<unknown>) => void;
+};
+
+export class RelayOrchestrator {
+  constructor(private readonly deps: RelayOrchestratorDeps) {}
+
+  private nowMs(): number {
+    return this.deps.now?.() ?? Date.now();
+  }
+
+  bindingForApp(feishuAppId: string): BindingConfig | undefined {
+    return this.deps.config.bindings.find((b) => b.feishuAppId === feishuAppId);
+  }
+
+  async handleFeishuMessage(
+    feishuAppId: string,
+    parsed: ParsedFeishuMessage
+  ): Promise<{
+    action: "dispatched" | "duplicate" | "skipped" | "failed";
+    detail?: string;
+    relayCapability?: string;
+    correlationId?: string;
+  }> {
+    const binding = this.bindingForApp(feishuAppId);
+    if (!binding) return { action: "skipped", detail: "unknown_feishu_app" };
+    if (!parsed.text) return { action: "skipped", detail: "empty_text" };
+
+    const now = this.nowMs();
+    const inKey = inboundDedupKey(feishuAppId, parsed.messageId);
+    if (!(await this.deps.store.markInboundOnce(inKey, this.deps.config.dedupTtlMs, now))) {
+      return { action: "duplicate" };
+    }
+
+    const whKey = dispatchDedupKey(feishuAppId, parsed.messageId);
+    const prior = await this.deps.store.getDispatch(whKey);
+    if (prior?.status === "accepted") return { action: "duplicate" };
+    if (prior?.status === "failed") {
+      await this.deps.store.releaseInboundDedup(inKey);
+      if (!(await this.deps.store.markInboundOnce(inKey, this.deps.config.dedupTtlMs, now))) {
+        return { action: "duplicate" };
+      }
+    }
+
+    const capabilityToken = newCapabilityToken();
+    const correlationId = newCorrelationId();
+    const ctx: RelayContext = {
+      capabilityToken,
+      correlationId,
+      bindingId: binding.bindingId,
+      feishuAppId,
+      grokBotId: binding.grokBotId,
+      chatId: parsed.chatId,
+      chatKind: parsed.chatKind,
+      messageId: parsed.messageId,
+      rootId: parsed.rootId,
+      parentId: parsed.parentId,
+      senderOpenId: parsed.senderOpenId,
+      tenantKey: parsed.tenantKey,
+      userText: parsed.text,
+      createdAtMs: now,
+      expiresAtMs: now + this.deps.config.capabilityTtlMs,
+      mentionedBot: parsed.mentionedBot,
+      replyCompleted: false,
+    };
+    await this.deps.store.putContext(ctx);
+    await this.rememberDirectTarget(binding.bindingId, parsed, now);
+    const egressLive = feishuEgressLive(this.deps.config, this.nowMs());
+    await this.rememberReaction(capabilityToken, egressLive ? "pending" : "none");
+    if (egressLive) {
+      const reaction = this.postInboundReaction(binding, ctx);
+      if (this.deps.defer) this.deps.defer(reaction);
+      else await reaction;
+    }
+
+    const priorTurns = await this.deps.store.getTurns(
+      binding.bindingId,
+      parsed.chatId,
+      parsed.senderOpenId,
+      parsed.rootId
+    );
+    await this.deps.store.appendTurn(binding.bindingId, parsed.chatId, parsed.senderOpenId, parsed.rootId, {
+      role: "user",
+      text: parsed.text,
+    });
+
+    let groupRecent: Parameters<typeof buildGrokDispatchBody>[0]["groupRecent"];
+    let repliedTo: Parameters<typeof buildGrokDispatchBody>[0]["repliedTo"];
+    let groupHistoryError: Parameters<typeof buildGrokDispatchBody>[0]["groupHistoryError"];
+    if (parsed.chatKind === "group" && parsed.mentionedBot) {
+      try {
+        const groupContext = await loadGroupMentionContext(binding, parsed, {
+          fetchImpl: this.deps.fetchImpl,
+          botOpenId: binding.botOpenId,
+        });
+        groupRecent = groupContext.group_recent;
+        repliedTo = groupContext.replied_to;
+        groupHistoryError = groupContext.group_history_error;
+        if (groupHistoryError) {
+          this.logGroupHistory(groupHistoryError);
+        }
+      } catch {
+        groupHistoryError = "feishu_group_history_unavailable";
+        this.logGroupHistory(groupHistoryError);
+      }
+    }
+
+    const body = buildGrokDispatchBody({
+      capabilityToken,
+      correlationId,
+      bindingId: binding.bindingId,
+      grokBotId: binding.grokBotId,
+      feishuAppId,
+      chatId: parsed.chatId,
+      chatKind: parsed.chatKind,
+      messageId: parsed.messageId,
+      senderOpenId: parsed.senderOpenId,
+      tenantKey: parsed.tenantKey,
+      mentionedBot: parsed.mentionedBot,
+      text: parsed.text,
+      priorTurns,
+      groupRecent,
+      repliedTo,
+      groupHistoryError,
+    });
+
+    const dispatch = await dispatchGrokRoutineWebhook(binding, body, {
+      dispatchLive: grokDispatchLive(this.deps.config, this.nowMs()),
+      liveUntilMs: this.deps.config.liveUntilMs,
+      nowMs: () => this.nowMs(),
+      fetchImpl: this.deps.fetchImpl,
+    });
+
+    await this.deps.store.recordDispatch({
+      idempotencyKey: whKey,
+      status: dispatch.ok ? "accepted" : "failed",
+      httpStatus: dispatch.httpStatus,
+      atMs: now,
+    });
+
+    if (!dispatch.ok) {
+      await this.clearThinkingReaction(binding, capabilityToken);
+      await this.deps.store.deleteContext(capabilityToken);
+      await this.deps.store.popLastTurn(binding.bindingId, parsed.chatId, parsed.senderOpenId, parsed.rootId, "user");
+      await this.deps.store.releaseInboundDedup(inKey);
+      return { action: "failed", detail: dispatch.error ?? "dispatch_failed" };
+    }
+
+    return {
+      action: "dispatched",
+      detail: grokDispatchLive(this.deps.config, now)
+        ? `http_${dispatch.httpStatus}`
+        : "grok_dispatch_suppressed",
+      relayCapability: capabilityToken,
+      correlationId,
+    };
+  }
+
+  async completeFeishuReply(args: {
+    capabilityToken: string;
+    text: string;
+    format?: ReplyFormat;
+    images?: ReplyImageInput[];
+    idempotencyKey?: string;
+  }): Promise<{
+    ok: boolean;
+    duplicate?: boolean;
+    dryRun?: boolean;
+    suppressed?: string;
+    error?: string;
+  }> {
+    const now = this.nowMs();
+    const ctx = await this.deps.store.getContext(args.capabilityToken, now);
+    if (!ctx) return { ok: false, error: "invalid_or_expired_capability" };
+
+    const binding = this.deps.config.bindings.find((b) => b.bindingId === ctx.bindingId);
+    if (!binding) return { ok: false, error: "binding_not_found" };
+    if (binding.feishuAppId !== ctx.feishuAppId) return { ok: false, error: "tenant_mismatch" };
+
+    const trimmed = args.text.trim();
+    const planned = planOutboundReply(trimmed, args.images, args.format);
+    if (!planned.ok) return { ok: false, error: publicReplyError(planned.error) };
+
+    if (ctx.replyCompleted) {
+      await this.clearThinkingReaction(binding, args.capabilityToken);
+      return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
+    }
+
+    const outKey = outboundDedupKey(args.capabilityToken);
+    const claim = await this.deps.store.tryClaimOutbound({
+      idempotencyKey: outKey,
+      capabilityToken: args.capabilityToken,
+      status: "pending",
+      atMs: now,
+    });
+    if (claim === "capability_consumed") {
+      await this.clearThinkingReaction(binding, args.capabilityToken);
+      return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
+    }
+    if (claim === "unknown_outcome") {
+      await this.clearThinkingReaction(binding, args.capabilityToken);
+      return { ok: false, duplicate: true, error: "feishu_reply_unknown" };
+    }
+    if (claim === "duplicate") {
+      const prior = await this.deps.store.getOutbound(outKey);
+      if (prior?.status === "unknown") {
+        await this.clearThinkingReaction(binding, args.capabilityToken);
+        return { ok: false, duplicate: true, error: "feishu_reply_unknown" };
+      }
+      await this.clearThinkingReaction(binding, args.capabilityToken);
+      return { ok: true, duplicate: true, dryRun: prior?.status === "dry_run" };
+    }
+    if (claim === "in_flight") return { ok: false, error: "reply_in_flight" };
+
+    await this.waitForReaction(args.capabilityToken);
+    const send = await sendFeishuComposedReply(
+      binding,
+      ctx,
+      { text: trimmed, format: args.format, images: args.images },
+      {
+        egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
+        liveUntilMs: this.deps.config.liveUntilMs,
+        nowMs: () => this.nowMs(),
+        fetchImpl: this.deps.fetchImpl,
+      }
+    );
+
+    if (!send.ok) {
+      await this.deps.store.recordOutbound({
+        idempotencyKey: outKey,
+        capabilityToken: args.capabilityToken,
+        status: send.outcome === "unknown" ? "unknown" : "failed",
+        atMs: now,
+      });
+      await this.clearThinkingReaction(binding, args.capabilityToken);
+      return { ok: false, error: publicReplyError(send.error) };
+    }
+
+    await this.deps.store.markReplyCompleted(args.capabilityToken, now);
+    await this.deps.store.recordOutbound({
+      idempotencyKey: outKey,
+      capabilityToken: args.capabilityToken,
+      status: send.dryRun ? "dry_run" : "sent",
+      atMs: now,
+    });
+
+    await this.deps.store.appendTurn(binding.bindingId, ctx.chatId, ctx.senderOpenId, ctx.rootId, {
+      role: "assistant",
+      text: send.storedText || trimmed,
+    });
+    await this.clearThinkingReaction(binding, args.capabilityToken);
+
+    return { ok: true, dryRun: send.dryRun, suppressed: send.suppressed };
+  }
+
+  async completeFeishuDirect(args: {
+    text: string;
+    idempotencyKey: string;
+    format?: ReplyFormat;
+    images?: ReplyImageInput[];
+    target?: string;
+  }): Promise<{
+    ok: boolean;
+    duplicate?: boolean;
+    dryRun?: boolean;
+    suppressed?: string;
+    error?: string;
+  }> {
+    const now = this.nowMs();
+    const binding = this.deps.config.bindings.find((item) => item.bindingId === PILOT_DIRECT_BINDING_ID);
+    if (!binding) return { ok: false, error: "binding_not_found" };
+
+    const openInbounds = await this.deps.store.listOpenInboundConversations(binding.bindingId, now);
+    if (openInbounds.length > 0 && args.target === undefined) {
+      return { ok: false, error: "use_feishu_send_reply" };
+    }
+
+    const idempotencyKey = normalizeIdempotencyKey(args.idempotencyKey);
+    if (!idempotencyKey) return { ok: false, error: "invalid_idempotency_key" };
+
+    const trimmed = args.text.trim();
+    const planned = planOutboundReply(trimmed, args.images, args.format);
+    if (!planned.ok) return { ok: false, error: publicReplyError(planned.error) };
+
+    const known = await this.deps.store.listKnownDirectTargets(binding.bindingId);
+    const resolved = resolveDirectTarget({
+      target: args.target,
+      known,
+      allowlist: binding.directAllowlist ?? [],
+    });
+    let target: ResolvedDirectTarget;
+    if (resolved.ok) {
+      target = resolved.target;
+    } else if (resolved.error === "target_not_found" && typeof args.target === "string") {
+      const lookupDeps = { fetchImpl: this.deps.fetchImpl };
+      const [contact, chats] = await Promise.all([
+        lookupContactUserByName(binding, args.target, lookupDeps),
+        lookupJoinedChatByName(binding, args.target, lookupDeps),
+      ]);
+      const merged = mergeContactAndJoinedChatLookups(contact, chats);
+      if (!merged.ok) return { ok: false, error: publicReplyError(merged.error) };
+      target = merged.target;
+    } else {
+      return { ok: false, error: resolved.error };
+    }
+
+    if (openInbounds.length > 0 && targetMatchesOpenInbound(target, openInbounds)) {
+      return { ok: false, error: "use_feishu_send_reply" };
+    }
+
+    const outKey = directOutboundDedupKey(binding.bindingId, idempotencyKey);
+    const claim = await this.deps.store.tryClaimDirectOutbound({
+      idempotencyKey: outKey,
+      bindingId: binding.bindingId,
+      status: "pending",
+      atMs: now,
+    });
+    if (claim === "unknown_outcome") {
+      return { ok: false, duplicate: true, error: "feishu_reply_unknown" };
+    }
+    if (claim === "duplicate") {
+      const prior = await this.deps.store.getDirectOutbound(outKey);
+      if (prior?.status === "unknown") {
+        return { ok: false, duplicate: true, error: "feishu_reply_unknown" };
+      }
+      return { ok: true, duplicate: true, dryRun: prior?.status === "dry_run" };
+    }
+    if (claim === "in_flight") return { ok: false, error: "reply_in_flight" };
+
+    const hourlyLimit = this.deps.config.directHourlyLimit ?? DIRECT_SEND_HOURLY_LIMIT;
+    if (!(await this.deps.store.reserveDirectHourly(binding.bindingId, now, hourlyLimit))) {
+      await this.deps.store.recordDirectOutbound({
+        idempotencyKey: outKey,
+        bindingId: binding.bindingId,
+        status: "failed",
+        atMs: now,
+      });
+      return { ok: false, error: "direct_rate_limited" };
+    }
+
+    const receiveKey = targetIdentity(target);
+    const recent = await this.deps.store.countDirectBeats(
+      binding.bindingId,
+      receiveKey,
+      now - DIRECT_SEND_QPS_WINDOW_MS,
+      now
+    );
+    if (recent >= DIRECT_SEND_USER_QPS) {
+      await this.deps.store.releaseDirectHourly(binding.bindingId, now);
+      await this.deps.store.recordDirectOutbound({
+        idempotencyKey: outKey,
+        bindingId: binding.bindingId,
+        status: "failed",
+        atMs: now,
+      });
+      return { ok: false, error: "feishu_rate_limited" };
+    }
+
+    const send = await sendFeishuComposedDirect(
+      binding,
+      target,
+      { text: trimmed, format: args.format, images: args.images },
+      {
+        egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
+        liveUntilMs: this.deps.config.liveUntilMs,
+        nowMs: () => this.nowMs(),
+        fetchImpl: this.deps.fetchImpl,
+        uuidMaterial: outKey,
+      }
+    );
+
+    if (!send.ok) {
+      if (send.outcome !== "unknown") await this.deps.store.releaseDirectHourly(binding.bindingId, now);
+      await this.deps.store.recordDirectOutbound({
+        idempotencyKey: outKey,
+        bindingId: binding.bindingId,
+        status: send.outcome === "unknown" ? "unknown" : "failed",
+        atMs: now,
+      });
+      if (send.outcome === "unknown") {
+        await this.deps.store.addDirectBeat(binding.bindingId, receiveKey, now);
+      }
+      return { ok: false, error: publicReplyError(send.error) };
+    }
+
+    await this.deps.store.recordDirectOutbound({
+      idempotencyKey: outKey,
+      bindingId: binding.bindingId,
+      status: send.dryRun ? "dry_run" : "sent",
+      atMs: now,
+    });
+    if (!send.dryRun) {
+      await this.deps.store.addDirectBeat(binding.bindingId, receiveKey, now);
+    } else {
+      await this.deps.store.releaseDirectHourly(binding.bindingId, now);
+    }
+
+    const chatId = send.chatId || target.chatId;
+    const remembered: KnownDirectTarget = {
+      bindingId: binding.bindingId,
+      kind: target.kind,
+      receiveId: target.receiveId,
+      receiveIdType: target.receiveIdType,
+      chatId,
+      updatedAtMs: now,
+    };
+    if (typeof args.target === "string") {
+      const displayName = args.target.normalize("NFC").trim().replace(/\s+/g, " ");
+      if (displayName) remembered.displayName = displayName;
+    }
+    await this.deps.store.upsertKnownDirectTarget(remembered);
+    if (target.kind === "p2p" && target.receiveIdType === "open_id" && chatId) {
+      await this.deps.store.appendTurn(binding.bindingId, chatId, target.receiveId, undefined, {
+        role: "assistant",
+        text: send.storedText || trimmed,
+      });
+    }
+
+    return { ok: true, dryRun: send.dryRun, suppressed: send.suppressed };
+  }
+
+  private logGroupHistory(reason: string): void {
+    console.log(safeJsonForLog({ msg: "feishu_group_history", reason }));
+  }
+
+    private async rememberDirectTarget(
+    bindingId: string,
+    parsed: ParsedFeishuMessage,
+    nowMs: number
+  ): Promise<void> {
+    if (parsed.chatKind === "p2p") {
+      if (!OPEN_ID_RE.test(parsed.senderOpenId)) return;
+      await this.deps.store.upsertKnownDirectTarget({
+        bindingId,
+        kind: "p2p",
+        receiveId: parsed.senderOpenId,
+        receiveIdType: "open_id",
+        displayName: parsed.senderName,
+        chatId: parsed.chatId,
+        updatedAtMs: nowMs,
+      });
+      return;
+    }
+    if (!CHAT_ID_RE.test(parsed.chatId)) return;
+    await this.deps.store.upsertKnownDirectTarget({
+      bindingId,
+      kind: "group",
+      receiveId: parsed.chatId,
+      receiveIdType: "chat_id",
+      displayName: parsed.chatName,
+      chatId: parsed.chatId,
+      updatedAtMs: nowMs,
+    });
+  }
+
+  private async postInboundReaction(binding: BindingConfig, ctx: RelayContext): Promise<void> {
+    const current = await this.deps.store.getContext(ctx.capabilityToken, this.nowMs());
+    if (!current || current.reactionState !== "pending") return;
+    try {
+      const added = await addThinkingReaction(binding, ctx.messageId, {
+        egressLive: true,
+        liveUntilMs: this.deps.config.liveUntilMs,
+        nowMs: () => this.nowMs(),
+        fetchImpl: this.deps.fetchImpl,
+      });
+      if (added.ok && added.reactionId) {
+        await this.rememberReaction(ctx.capabilityToken, "added", {
+          reactionId: added.reactionId,
+          messageId: ctx.messageId,
+        });
+        return;
+      }
+      const reason = publicReactionReason(added.error);
+      const state = added.outcome === "unknown" ? "uncertain" : "failed";
+      await this.rememberReaction(ctx.capabilityToken, state, { error: reason });
+      this.logReaction("add_failed", reason, added.feishuCode, added.diagnostic);
+    } catch {
+      await this.rememberReaction(ctx.capabilityToken, "failed", { error: "store_error" });
+      this.logReaction("add_failed", "store_error");
+    }
+  }
+
+  /** Wait until the reaction is stored, failed, or the wait expires. The answer is still sent. */
+  private async waitForReaction(capabilityToken: string): Promise<void> {
+    if (!feishuEgressLive(this.deps.config, this.nowMs())) return;
+    const deadline = Date.now() + REACTION_WAIT_MS;
+    for (;;) {
+      const current = await this.deps.store.getContext(capabilityToken, this.nowMs());
+      if (!current || (current.reactionState ?? "none") !== "pending") return;
+      if (Date.now() >= deadline) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
+  private async clearThinkingReaction(binding: BindingConfig, capabilityToken: string): Promise<void> {
+    try {
+      if (!wantsFeishuEgress(this.deps.config)) return;
+      if (feishuEgressLive(this.deps.config, this.nowMs())) await this.waitForReaction(capabilityToken);
+      const current = await this.deps.store.getContext(capabilityToken, this.nowMs());
+      if (!current || current.reactionState !== "added" || !current.reactionId) return;
+      const removed = await deleteMessageReaction(
+        binding,
+        current.reactionMessageId ?? current.messageId,
+        current.reactionId,
+        {
+          egressLive: true,
+          ignoreClosedWindow: true,
+          liveUntilMs: this.deps.config.liveUntilMs,
+          nowMs: () => this.nowMs(),
+          fetchImpl: this.deps.fetchImpl,
+        }
+      );
+      if (removed.ok) {
+        await this.rememberReaction(capabilityToken, "cleared");
+        return;
+      }
+      const reason = publicReactionReason(removed.error);
+      await this.rememberReaction(capabilityToken, "added", {
+        reactionId: current.reactionId,
+        messageId: current.reactionMessageId ?? current.messageId,
+        error: reason,
+      });
+      this.logReaction("delete_failed", reason, removed.feishuCode);
+    } catch {
+      this.logReaction("delete_failed", "store_error");
+    }
+  }
+
+  private async rememberReaction(
+    capabilityToken: string,
+    state: NonNullable<RelayContext["reactionState"]>,
+    details?: { reactionId?: string; messageId?: string; error?: string }
+  ): Promise<boolean> {
+    try {
+      await this.deps.store.setReaction(capabilityToken, state, details);
+      return true;
+    } catch {
+      this.logReaction("store_failed", "store_error");
+      return false;
+    }
+  }
+
+  private logReaction(
+    action: string,
+    reason: string,
+    feishuCode?: number,
+    diagnostic?: ReactionIdDiagnostic
+  ): void {
+    console.log(
+      safeJsonForLog({
+        msg: "feishu_reaction",
+        action,
+        reason: publicReactionReason(reason),
+        feishu_code: typeof feishuCode === "number" ? feishuCode : undefined,
+        ...(diagnostic
+          ? {
+              reaction_id_length: diagnostic.id_length,
+              reaction_id_type: diagnostic.id_type,
+              reaction_id_has_non_safe_charset: diagnostic.has_non_safe_charset,
+              reaction_data_keys: diagnostic.data_keys,
+            }
+          : {}),
+      })
+    );
+  }
+}
+
+const PUBLIC_REPLY_ERRORS = new Set([
+  "feishu_egress_not_configured",
+  "feishu_reply_target_invalid",
+  "feishu_direct_target_invalid",
+  "feishu_token_failed",
+  "feishu_api_error",
+  "feishu_rate_limited",
+  "feishu_reply_unknown",
+  "feishu_bot_not_in_group",
+  "feishu_no_availability",
+  "feishu_user_stopped_bot",
+  "live_window_closed",
+  "empty_text",
+  "text_too_long",
+  "invalid_format",
+  "feishu_image_rejected",
+  "feishu_image_upload_failed",
+  "feishu_image_permission",
+  "binding_not_found",
+  "use_feishu_send_reply",
+  "invalid_idempotency_key",
+  "target_required",
+  "target_not_found",
+  "target_ambiguous",
+  "target_invalid",
+  "direct_rate_limited",
+  "unexpected_recipient_field",
+  "feishu_contact_permission",
+  "feishu_contact_scope_too_large",
+  "feishu_chat_list_permission",
+  "feishu_chat_list_too_large",
+]);
+
+const REACTION_WAIT_MS = 8_000;
+
+function publicReactionReason(error: string | undefined): string {
+  if (error && /^[a-z0-9_]{1,64}$/.test(error)) return error;
+  return "feishu_api_error";
+}
+
+function publicReplyError(error: string | undefined): string {
+  if (error && PUBLIC_REPLY_ERRORS.has(error)) return error;
+  return "feishu_api_error";
+}
+
+function normalizeIdempotencyKey(value: string | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 128) return undefined;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed.charCodeAt(i) < 32) return undefined;
+  }
+  return trimmed;
+}

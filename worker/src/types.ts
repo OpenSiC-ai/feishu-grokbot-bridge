@@ -1,0 +1,95 @@
+export type ChatKind = "p2p" | "group";
+
+export type RelayContext = {
+  capabilityToken: string;
+  correlationId?: string;
+  bindingId: string;
+  feishuAppId: string;
+  grokBotId?: string;
+  chatId: string;
+  chatKind: ChatKind;
+  messageId: string;
+  rootId?: string;
+  parentId?: string;
+  senderOpenId: string;
+  tenantKey?: string;
+  userText: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  mentionedBot: boolean;
+  replyCompleted?: boolean;
+  /** Feishu reaction_id for the receipt emoji on the inbound message. */
+  reactionId?: string;
+  /** Inbound message the reaction was added to. */
+  reactionMessageId?: string;
+  /**
+   * none: not attempted. pending: add in flight. added: reaction_id stored.
+   * failed: add did not stick. uncertain: add may have landed without an id.
+   * cleared: reaction removed after the reply finished or was abandoned.
+   */
+  reactionState?: "none" | "pending" | "added" | "failed" | "uncertain" | "cleared";
+  /** Short public reason. Never a token. */
+  reactionError?: string;
+};
+
+export type GrokWebhookDispatchBody = {
+  relay_capability: string;
+  correlation_id: string;
+  relay_version: "0.1";
+  event: "feishu.message";
+  binding_id: string;
+  grok_bot_id?: string;
+  feishu: {
+    app_id: string;
+    chat_id: string;
+    chat_kind: ChatKind;
+    message_id: string;
+    sender_open_id: string;
+    tenant_key?: string;
+    mentioned_bot: boolean;
+  };
+  message: {
+    text: string;
+    /** Short extract of turns dropped by the history budget. Absent when nothing was dropped. */
+    earlier_summary?: string;
+    prior_turns?: string[];
+    /** Temporary group context for this @ mention only. Not prior_turns and not stored. */
+    group_recent?: Array<{ speaker: string; text: string }>;
+    /** The message this @ reply was pointing at, if parent_id was present. */
+    replied_to?: { speaker: string; text: string };
+    /** Redacted reason when group history could not be loaded. Ingress still proceeds. */
+    group_history_error?: "feishu_group_history_permission" | "feishu_group_history_unavailable";
+  };
+};
+
+export type DispatchRecord = {
+  idempotencyKey: string;
+  status: "accepted" | "duplicate" | "failed";
+  httpStatus?: number;
+  atMs: number;
+};
+
+export type OutboundSendRecord = {
+  idempotencyKey: string;
+  capabilityToken: string;
+  status: "pending" | "sent" | "duplicate" | "dry_run" | "failed" | "unknown";
+  atMs: number;
+};
+
+export type ParsedFeishuMessage = {
+  messageId: string;
+  chatId: string;
+  chatKind: ChatKind;
+  senderOpenId: string;
+  text: string;
+  mentionedBot: boolean;
+  rootId?: string;
+  parentId?: string;
+  /** Topic/thread id when the inbound event includes one. v1 list still uses the chat container. */
+  threadId?: string;
+  tenantKey?: string;
+  /** Present only when the inbound event includes a display name. Never an ID. */
+  senderName?: string;
+  /** Present only when the inbound event includes a group display name. Never an ID. */
+  chatName?: string;
+};

@@ -1,0 +1,29 @@
+# Vitest-only fixtures. These strings are not production secrets.
+name = "feishu-grokbot-relay-pilot-vitest-feishu-ingress"
+main = "src/index.ts"
+compatibility_date = "2025-10-11"
+compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "RELAY_DB"
+database_name = "feishu-grokbot-relay-pilot-vitest-feishu-ingress"
+database_id = "00000000-0000-4000-8000-000000000005"
+migrations_dir = "migrations"
+
+[vars]
+RELAY_MCP_HTTP_BEARER = "test-mcp-bearer-secret-32chars"
+RELAY_DRY_RUN = "true"
+RELAY_GROK_DISPATCH_LIVE = "false"
+RELAY_FEISHU_EGRESS_LIVE = "false"
+ENABLE_PILOT_SYNTHETIC_INGRESS = "false"
+RELAY_CAPABILITY_TTL_MS = "900000"
+RELAY_DEDUP_TTL_MS = "86400000"
+PILOT_BINDING_ID = "pilot-jiang-sicheng"
+PILOT_GROK_BOT_ID = "3d97dad9-8a42-4cce-8c47-45d2bb72906d"
+PILOT_FEISHU_APP_ID = "cli_vitestnotarealapp"
+PILOT_FEISHU_BOT_OPEN_ID = "ou_vitestbot"
+PILOT_FEISHU_ENCRYPT_KEY = "vitest-encrypt-key"
+PILOT_FEISHU_VERIFICATION_TOKEN = "vitest-verification-token"
+PILOT_FEISHU_DOMAIN = "https://open.feishu.cn"
+PILOT_GROK_WEBHOOK_URL = "https://grok-pilot.test/routine"
+PILOT_GROK_WEBHOOK_BEARER = "whsec_vitest_only"

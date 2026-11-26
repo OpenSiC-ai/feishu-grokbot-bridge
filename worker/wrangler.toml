@@ -1,0 +1,42 @@
+# Ops (Wu SiChun): replace database_id after `wrangler d1 create feishu-grokbot-relay-pilot`.
+# No deploy from agent runs — config template only.
+
+name = "feishu-grokbot-relay-pilot"
+main = "src/index.ts"
+compatibility_date = "2025-10-11"
+compatibility_flags = ["nodejs_compat"]
+
+workers_dev = true
+
+[[d1_databases]]
+binding = "RELAY_DB"
+database_name = "feishu-grokbot-relay-pilot"
+database_id = "REPLACE_WITH_D1_UUID"
+migrations_dir = "migrations"
+
+[vars]
+RELAY_DRY_RUN = "true"
+RELAY_GROK_DISPATCH_LIVE = "false"
+RELAY_FEISHU_EGRESS_LIVE = "false"
+ENABLE_PILOT_SYNTHETIC_INGRESS = "false"
+RELAY_CAPABILITY_TTL_MS = "900000"
+RELAY_DEDUP_TTL_MS = "86400000"
+PILOT_BINDING_ID = "pilot-jiang-sicheng"
+PILOT_GROK_BOT_ID = "3d97dad9-8a42-4cce-8c47-45d2bb72906d"
+PILOT_FEISHU_APP_ID = "pilot-feishu-app-placeholder"
+PILOT_FEISHU_DOMAIN = "https://open.feishu.cn"
+
+# Secrets (set via `wrangler secret put`, never commit values):
+# RELAY_MCP_HTTP_BEARER
+# PILOT_GROK_WEBHOOK_URL
+# PILOT_GROK_WEBHOOK_BEARER
+# PILOT_FEISHU_APP_SECRET            future live Feishu egress only (not required for ingress)
+# PILOT_FEISHU_ENCRYPT_KEY          event Encrypt Key (ingress decrypt + signature)
+# PILOT_FEISHU_VERIFICATION_TOKEN   event Verification Token (compared after decrypt)
+# PILOT_FEISHU_BOT_OPEN_ID          bot open_id for group @ filter (var or secret; ou_...)
+# Do not put Encrypt Key, Verification Token, or App Secret in [vars] or git.
+# Ingress stays fail-closed until encrypt key, verification token, a real cli_ app id,
+# and bot open_id are all present. live_feishu_verified is never set true by this worker.
+
+[observability]
+enabled = true

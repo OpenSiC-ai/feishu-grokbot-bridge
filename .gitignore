@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-bundle/
+.wrangler/
+.dev.vars
+*.log
+.DS_Store
+
+worker/artifacts/

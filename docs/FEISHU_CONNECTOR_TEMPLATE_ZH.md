@@ -1,0 +1,75 @@
+# 飞书连接器配置模板
+
+本文件是试点备忘，不是发给新用户的配对模板。新用户用 `connector/example.connector.json`。那份文件是未替换占位，校验器会拒绝它，也会拒绝把下面的试点 binding 或 Bot id 抄进新配对。复制到别处时，尖括号里的说明换成实际值，密钥本身仍只进 Worker Secret。本文件不要求创建真实飞书应用，也不填真实的 Encrypt Key、Verification Token 或 App Secret。
+
+一条飞书入口对应一个企业自建应用。同一个已经存在的 Grok Bot id 可以出现在多条入口上。Worker 用 binding、会话、线程根消息和发送人隔开上下文。试点目前只准备一条。这个文件不是飞书或 Grok 的一键安装插件。
+
+```yaml
+# 连接器占位。不要把 Secret 的值写进这个文件。
+schema: opensic.feishu_connector/v0
+binding_id: pilot-jiang-sicheng
+
+grok_bot:
+  # 蒋思橙，既有例程。不要改成新 Bot，不要填 xAI 模型 API 的地址。
+  id: 3d97dad9-8a42-4cce-8c47-45d2bb72906d
+  webhook_url_secret_name: PILOT_GROK_WEBHOOK_URL
+  webhook_bearer_secret_name: PILOT_GROK_WEBHOOK_BEARER
+
+feishu:
+  domain: https://open.feishu.cn
+  app_id: "<cli_… 待 Aaron 创建应用后填写>"
+  bot_open_id: "<ou_… 来自 GET /open-apis/bot/v3/info 的 bot.open_id>"
+  # 下面三项只写 Secret 的名字。值用 `wrangler secret put <名字>` 输入。
+  app_secret_secret_name: PILOT_FEISHU_APP_SECRET
+  encrypt_key_secret_name: PILOT_FEISHU_ENCRYPT_KEY
+  verification_token_secret_name: PILOT_FEISHU_VERIFICATION_TOKEN
+  event_subscription:
+    mode: webhook
+    # 本分支部署且入站不再 fail_closed 之前，不要在飞书后台保存这个地址。
+    url: https://feishu-pilot.opensic.ai/feishu/pilot-jiang-sicheng/events
+    events:
+      - im.message.receive_v1
+    encrypt: required
+  scopes:
+    enable:
+      - im:message.p2p_msg:readonly
+      - im:message.group_at_msg:readonly
+    enable_for_live_reply:
+      - im:message:send_as_bot
+      - im:message.reactions:write_only
+      - im:resource:upload
+    do_not_enable:
+      - im:message.group_msg
+      - im:message
+
+relay:
+  # 与 worker/wrangler.toml 的默认值一致。单独开窗之前不要改。
+  RELAY_DRY_RUN: true
+  RELAY_FEISHU_EGRESS_LIVE: false
+  RELAY_GROK_DISPATCH_LIVE: false
+  ENABLE_PILOT_SYNTHETIC_INGRESS: false
+  capability_ttl_ms: 900000
+  dedup_ttl_ms: 86400000
+
+mcp:
+  path: /mcp
+  bearer_secret_name: RELAY_MCP_HTTP_BEARER
+  tool: feishu_send_reply
+  # 另有 feishu_send_direct；按名解析已在此版本。从当前飞书对话向另一会话主动发信的规则、以及群 @ 临时近期上下文均尚未部署，见 docs/STAGE_FEISHU_CHAT_ZH.md
+```
+
+## 字段怎么用
+
+| 字段 | 说明 |
+| --- | --- |
+| `binding_id` | 出现在事件 URL 路径里，也是 Worker 的 `PILOT_BINDING_ID`。试点固定 `pilot-jiang-sicheng`。 |
+| `grok_bot.id` | 只标识既有例程。桥收到飞书消息后，在 dry-run 关闭且 `RELAY_GROK_DISPATCH_LIVE=true` 时，才会 POST 到该例程的 webhook。默认不会 POST。 |
+| `feishu.app_id` | 对应 `PILOT_FEISHU_APP_ID`。占位符 `pilot-feishu-app-placeholder` 会使入站失败关闭。 |
+| `feishu.bot_open_id` | 对应 `PILOT_FEISHU_BOT_OPEN_ID`。群消息只接受 @ 到这个 open_id。 |
+| `*_secret_name` | 告诉运维要 `wrangler secret put` 哪个名字。文件里不出现值。 |
+| `event_subscription.url` | 飞书「请求地址」。保存时飞书发送加密的 URL 校验。 |
+| `scopes.enable` | 收单聊，以及收群里 @ 机器人的消息。 |
+| `scopes.do_not_enable` | 群全量和发消息。发消息即使权限开了，Worker 默认也不调用飞书发送接口。 |
+| `relay.*` | 安全默认。`RELAY_FEISHU_EGRESS_LIVE` 保持 false，真实飞书发送保持可关。 |
+
+第二条飞书应用不要复用这一行的 Secret 名字。要新的 binding id、新的一组 Secret 名字，并且仍是「一个应用对一个既有 Bot」。那不是本模板的当前实例。
