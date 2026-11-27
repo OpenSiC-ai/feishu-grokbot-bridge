@@ -18,6 +18,20 @@ export type RelayContext = {
   expiresAtMs: number;
   mentionedBot: boolean;
   replyCompleted?: boolean;
+  /**
+   * open: this wake can still be answered.
+   * silent: the bot called feishu_skip_reply. Thinking emoji removed, no chat message.
+   * replied: feishu_send_reply finished a send.
+   */
+  turnOutcome?: "open" | "silent" | "replied";
+  /**
+   * none: no status quote-reply yet.
+   * claiming: a sweep or wake path owns the send.
+   * timeout: the slow-reply sentence was sent. Does not consume the formal reply.
+   * wake: the missed-wake sentence was sent.
+   */
+  statusNotice?: "none" | "claiming" | "timeout" | "wake";
+  noticeClaimMs?: number;
   /** Feishu reaction_id for the receipt emoji on the inbound message. */
   reactionId?: string;
   /** Inbound message the reaction was added to. */
@@ -25,7 +39,7 @@ export type RelayContext = {
   /**
    * none: not attempted. pending: add in flight. added: reaction_id stored.
    * failed: add did not stick. uncertain: add may have landed without an id.
-   * cleared: reaction removed after the reply finished or was abandoned.
+   * cleared: reaction removed after the reply finished, was skipped, or a status note was sent.
    */
   reactionState?: "none" | "pending" | "added" | "failed" | "uncertain" | "cleared";
   /** Short public reason. Never a token. */

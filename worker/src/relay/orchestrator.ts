@@ -7,7 +7,7 @@ import { lookupJoinedChatByName } from "../feishu/joined-chat-lookup";
 import { loadGroupMentionContext } from "../feishu/group-history";
 import { mergeContactAndJoinedChatLookups } from "./merge-direct-lookups";
 import { sendFeishuComposedDirect } from "../feishu/direct-send";
-import { sendFeishuComposedReply } from "../feishu/reply";
+import { sendFeishuComposedReply, sendFeishuTextReply } from "../feishu/reply";
 import { buildGrokDispatchBody } from "../grok/dispatch-body";
 import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
 import { feishuEgressLive, grokDispatchLive, wantsFeishuEgress } from "../lib/egress";
@@ -20,7 +20,8 @@ import {
   directOutboundDedupKey,
   outboundDedupKey,
 } from "../lib/id";
-import type { RelayStore } from "../store/relay-store";
+import { STATUS_NOTICE_BATCH, TIMEOUT_NOTICE_TEXT, WAKE_NOTICE_TEXT } from "./status-notice";
+import type { RelayStore, StatusNoticeKind } from "../store/relay-store";
 import {
   CHAT_ID_RE,
   DIRECT_SEND_HOURLY_LIMIT,
@@ -182,7 +183,7 @@ export class RelayOrchestrator {
     });
 
     if (!dispatch.ok) {
-      await this.clearThinkingReaction(binding, capabilityToken);
+      await this.quoteWakeNotice(binding, capabilityToken);
       await this.deps.store.deleteContext(capabilityToken);
       await this.deps.store.popLastTurn(binding.bindingId, parsed.chatId, parsed.senderOpenId, parsed.rootId, "user");
       await this.deps.store.releaseInboundDedup(inKey);
@@ -219,6 +220,10 @@ export class RelayOrchestrator {
     const binding = this.deps.config.bindings.find((b) => b.bindingId === ctx.bindingId);
     if (!binding) return { ok: false, error: "binding_not_found" };
     if (binding.feishuAppId !== ctx.feishuAppId) return { ok: false, error: "tenant_mismatch" };
+    if ((ctx.turnOutcome ?? "open") === "silent") {
+      await this.clearThinkingReaction(binding, args.capabilityToken);
+      return { ok: false, error: "turn_declined" };
+    }
 
     const trimmed = args.text.trim();
     const planned = planOutboundReply(trimmed, args.images, args.format);
@@ -462,6 +467,118 @@ export class RelayOrchestrator {
     return { ok: true, dryRun: send.dryRun, suppressed: send.suppressed };
   }
 
+  async declineFeishuReply(args: { capabilityToken: string }): Promise<{
+    ok: boolean;
+    duplicate?: boolean;
+    dryRun?: boolean;
+    error?: string;
+  }> {
+    const now = this.nowMs();
+    const ctx = await this.deps.store.getContext(args.capabilityToken, now);
+    if (!ctx) return { ok: false, error: "invalid_or_expired_capability" };
+    const binding = this.deps.config.bindings.find((item) => item.bindingId === ctx.bindingId);
+    if (!binding) return { ok: false, error: "binding_not_found" };
+    if (binding.feishuAppId !== ctx.feishuAppId) return { ok: false, error: "tenant_mismatch" };
+
+    const outbound = await this.deps.store.getOutbound(outboundDedupKey(args.capabilityToken));
+    if (ctx.replyCompleted || outbound?.status === "sent" || outbound?.status === "dry_run") {
+      await this.clearThinkingReaction(binding, args.capabilityToken);
+      return { ok: true, duplicate: true, dryRun: outbound?.status === "dry_run" || !feishuEgressLive(this.deps.config) };
+    }
+    if ((ctx.turnOutcome ?? "open") === "silent") {
+      await this.clearThinkingReaction(binding, args.capabilityToken);
+      return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
+    }
+    if (outbound?.status === "pending" && now - outbound.atMs < 60_000) {
+      return { ok: false, error: "reply_in_flight" };
+    }
+
+    const claimed = await this.deps.store.claimSilence(args.capabilityToken, now);
+    if (!claimed) {
+      const again = await this.deps.store.getContext(args.capabilityToken, now);
+      if (again?.replyCompleted || again?.turnOutcome === "silent") {
+        await this.clearThinkingReaction(binding, args.capabilityToken);
+        return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
+      }
+      return { ok: false, error: "invalid_or_expired_capability" };
+    }
+    await this.clearThinkingReaction(binding, args.capabilityToken);
+    return { ok: true, dryRun: !feishuEgressLive(this.deps.config) };
+  }
+
+  /**
+   * Quote the slow-reply sentence onto wakes that are still open.
+   * Does not mark the formal reply used, so a later feishu_send_reply still sends.
+   */
+  async sweepTimeoutNotices(): Promise<{ checked: number; noticed: number }> {
+    try {
+      if (!feishuEgressLive(this.deps.config, this.nowMs())) return { checked: 0, noticed: 0 };
+      const now = this.nowMs();
+      const tokens = await this.deps.store.listDueTimeoutTokens(now, STATUS_NOTICE_BATCH);
+      let noticed = 0;
+      for (const token of tokens) {
+        const prior = await this.deps.store.getOutbound(outboundDedupKey(token));
+        if (prior && prior.status !== "failed") continue;
+        const claimed = await this.deps.store.claimNotice(token, "timeout", now);
+        if (!claimed) continue;
+        const binding = this.deps.config.bindings.find((item) => item.bindingId === claimed.bindingId);
+        if (!binding || binding.feishuAppId !== claimed.feishuAppId) {
+          await this.deps.store.settleNotice(token, "none");
+          continue;
+        }
+        await this.deliverStatusNotice(binding, token, "timeout");
+        const after = await this.deps.store.getContextAny(token);
+        if (after?.statusNotice === "timeout") noticed += 1;
+      }
+      return { checked: tokens.length, noticed };
+    } catch {
+      this.logReaction("notice_failed", "store_error");
+      return { checked: 0, noticed: 0 };
+    }
+  }
+
+  private async quoteWakeNotice(binding: BindingConfig, capabilityToken: string): Promise<void> {
+    if (!feishuEgressLive(this.deps.config, this.nowMs())) return;
+    const claimed = await this.deps.store.claimNotice(capabilityToken, "wake", this.nowMs());
+    if (!claimed) {
+      await this.clearThinkingReaction(binding, capabilityToken);
+      return;
+    }
+    await this.deliverStatusNotice(binding, capabilityToken, "wake");
+  }
+
+  /** Remove the thinking emoji, then quote one fixed sentence. Does not call markReplyCompleted. */
+  private async deliverStatusNotice(
+    binding: BindingConfig,
+    capabilityToken: string,
+    kind: StatusNoticeKind
+  ): Promise<void> {
+    try {
+      await this.clearThinkingReaction(binding, capabilityToken);
+      const current = await this.deps.store.getContextAny(capabilityToken);
+      if (!current || current.replyCompleted || (current.turnOutcome ?? "open") === "silent") {
+        await this.deps.store.settleNotice(capabilityToken, "none");
+        return;
+      }
+      const sent = await sendFeishuTextReply(binding, current, kind === "timeout" ? TIMEOUT_NOTICE_TEXT : WAKE_NOTICE_TEXT, {
+        egressLive: true,
+        fetchImpl: this.deps.fetchImpl,
+        liveUntilMs: this.deps.config.liveUntilMs,
+        nowMs: () => this.nowMs(),
+        uuidMaterial: `${capabilityToken}:notice:${kind}`,
+      });
+      if (!sent.ok && sent.outcome !== "unknown") {
+        await this.deps.store.settleNotice(capabilityToken, "none");
+        this.logReaction("notice_failed", kind === "timeout" ? "timeout_notice" : "wake_notice");
+        return;
+      }
+      await this.deps.store.settleNotice(capabilityToken, kind);
+    } catch {
+      await this.deps.store.settleNotice(capabilityToken, "none").catch(() => undefined);
+      this.logReaction("notice_failed", "store_error");
+    }
+  }
+
   private logGroupHistory(reason: string): void {
     console.log(safeJsonForLog({ msg: "feishu_group_history", reason }));
   }
@@ -539,7 +656,7 @@ export class RelayOrchestrator {
     try {
       if (!wantsFeishuEgress(this.deps.config)) return;
       if (feishuEgressLive(this.deps.config, this.nowMs())) await this.waitForReaction(capabilityToken);
-      const current = await this.deps.store.getContext(capabilityToken, this.nowMs());
+      const current = await this.deps.store.getContextAny(capabilityToken);
       if (!current || current.reactionState !== "added" || !current.reactionId) return;
       const removed = await deleteMessageReaction(
         binding,
@@ -635,6 +752,7 @@ const PUBLIC_REPLY_ERRORS = new Set([
   "target_invalid",
   "direct_rate_limited",
   "unexpected_recipient_field",
+  "turn_declined",
   "feishu_contact_permission",
   "feishu_contact_scope_too_large",
   "feishu_chat_list_permission",

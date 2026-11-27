@@ -47,7 +47,9 @@ Webhook 把 POST 正文和这条例程的 Instruction 交给拥有该例程的 B
 - 有图片时，把公网 https 地址写成 ![说明](https://...)，或在 images 里传 {"url":"https://..."} 或已有的 image_key。不要传本地路径、data: 或内网地址
 - format 可以不传。不传就是 auto
 
-不要传 chat_id、open_id、bot_id、message_id。回复会回到发出这条消息的那次飞书单聊或群 @。不要先在 Grok 对话里请操作员批准，也不要只在 Grok 里回答而不调用工具。
+不要传 chat_id、open_id、bot_id、message_id、union_id、user_id 或 receive_id。回复会回到发出这条消息的那次飞书单聊或群 @。不要先在 Grok 对话里请操作员批准，也不要只在 Grok 里回答而不调用工具。
+
+如果你决定这一轮不在飞书里回答：调用 feishu_skip_reply，只传 relay_capability。不要发消息。这只会摘掉「思考中」。
 
 message.text 为空时不要调用工具。工具返回失败，或结果不明时，不要再调用一次。同一 relay_capability 成功过一次就停止。
 ```
@@ -67,7 +69,7 @@ message.text 为空时不要调用工具。工具返回失败，或结果不明�
 
 ## 表情回执
 
-不再发送「已收到，正在思考…」，也不编辑、不撤回任何占位句。出站打开后，Worker 用 `ctx.waitUntil` 在用户刚发来的那条消息上添加官方表情 `Status_PrivateMessage`（浅蓝色对话框里三个点，见[表情列表](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message-reaction/emojis-introduce)和[添加消息表情回复](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/create)），不挡住飞书 3 秒回调。正式答案仍只调用 `feishu_send_reply`，Worker 再回复一条新消息。发送成功、发送失败，或已经确定不会再发时，删除这个表情（[删除消息表情回复](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/delete)）。加表情失败，包括飞书 `99991663` 权限不足，只记下不含令牌的原因，不退回占位句，派发和正式回复照常进行。同一条入站只发一次正式回复。dry-run 或出站关闭时不加表情，也没有真实 fetch。
+不再发送「已收到，正在思考…」，也不编辑、不撤回任何占位句。出站打开后，Worker 用 `ctx.waitUntil` 在用户刚发来的那条消息上添加官方表情 `Status_PrivateMessage`（浅蓝色对话框里三个点，见[表情列表](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message-reaction/emojis-introduce)和[添加消息表情回复](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/create)），不挡住飞书 3 秒回调。正式答案仍只调用 `feishu_send_reply`，Worker 再回复一条新消息，发出后删掉这个表情。Bot 调用 `feishu_skip_reply` 表示本轮不回答时，只删掉这个表情，不发消息，也不加别的表情。出站打开后，若例程已被叫醒，但 5 分钟内既没有正式回复也没有调用 `feishu_skip_reply`，Worker 先删掉思考中，再按[回复消息](https://open.feishu.cn/document/server-docs/im-v1/message/reply)引用原消息，文案固定为「不好意思，我想了太久，这条还没来得及回你。」这句不占用正式回复的那一次；capability 还在（默认 15 分钟）时，之后的 `feishu_send_reply` 仍会发出。若中转没能叫醒 Bot，或发起失败，则先删掉思考中，再引用原消息，文案固定为「这条我好像没接到，你再发一次就好。」不加报错表情，也不另发系统口吻。没有常驻进程：Worker 用 cron 每分钟扫一次，任意请求也会 `waitUntil` 顺手扫。本次不部署，cron 要等下次发布才在线上生效。加表情失败，包括飞书 `99991663` 权限不足，只记下不含令牌的原因，不退回占位句，派发和正式回复照常进行。同一条入站的正式回复仍只成功一次；上面两句提示不算这一次。dry-run 或出站关闭时不加表情，也不发这两句，也没有真实 fetch。上线前要执行 `worker/migrations/0005_status_notice.sql`，本次没有对生产 D1 执行。
 
 飞书返回 `code` 为 0 时，从 `data.reaction_id` 读取表情 id，也接受数字、JSON 字符串，以及 `reactionId` / `message_reaction` 这类常见位置。拿到非空 id 就保存并用于删除，不再因为超过 128 字或含有 `[A-Za-z0-9_-]` 以外的字符而丢掉。空白、控制字符和会拆开 URL 的 `/ \ ? #` 仍不使用，最长 2048。解析不到时状态仍是 `uncertain` / `reaction_id_missing`，日志只记 id 长度、类型、是否含上述字符集以外的字符，以及 `data` 的字段名，不记令牌和响应正文。
 

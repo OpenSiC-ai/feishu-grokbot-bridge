@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { RelayConfig } from "../src/config";
 import { addThinkingReaction, deleteMessageReaction, RECEIPT_EMOJI_TYPE } from "../src/feishu/reaction";
+import { readSkipReplyArgs } from "../src/mcp/create-mcp-server";
+import { SILENCE_NOTICE_MS, TIMEOUT_NOTICE_TEXT, WAKE_NOTICE_TEXT } from "../src/relay/status-notice";
 import { RelayOrchestrator } from "../src/relay/orchestrator";
 import { MemoryRelayStore } from "../src/store/memory-store";
 import type { ParsedFeishuMessage } from "../src/types";
@@ -81,6 +84,12 @@ function replyPosts(calls: Call[]): Call[] {
   return calls.filter((call) => call.method === "POST" && call.url.includes("/reply"));
 }
 
+function replyText(call: Call): string {
+  const body = JSON.parse(call.body) as { content?: string; uuid?: string };
+  const content = JSON.parse(body.content ?? "{}") as { text?: string };
+  return content.text ?? "";
+}
+
 describe("receipt reaction", () => {
   it("adds Status_PrivateMessage before dispatch returns and does not block on it", async () => {
     let release: () => void = () => {};
@@ -155,6 +164,9 @@ describe("receipt reaction", () => {
     );
     expect(calls.filter((call) => call.method === "PUT")).toHaveLength(0);
     expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
+    expect(JSON.stringify(calls)).not.toContain(TIMEOUT_NOTICE_TEXT);
+    expect(JSON.stringify(calls)).not.toContain(WAKE_NOTICE_TEXT);
+    expect(JSON.stringify(calls)).not.toContain("CrossMark");
     const cleared = await store.getContext(inbound.relayCapability!, 5_000);
     expect(cleared?.reactionState).toBe("cleared");
     const again = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "再试一次" });
@@ -194,18 +206,29 @@ describe("receipt reaction", () => {
     const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
     expect(answer.ok).toBe(false);
     expect(replyPosts(calls)).toHaveLength(1);
+    expect(replyText(replyPosts(calls)[0]!)).toBe("正式答案");
     expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(1);
     expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
+    expect(JSON.stringify(calls)).not.toContain(TIMEOUT_NOTICE_TEXT);
+    expect(JSON.stringify(calls)).not.toContain(WAKE_NOTICE_TEXT);
+    expect(JSON.stringify(calls)).not.toContain("CrossMark");
   });
 
-  it("removes the reaction when dispatch fails and no reply will be sent", async () => {
+  it("quotes a resend sentence when dispatch fails and does not send the slow-reply sentence", async () => {
     const { calls, fetchImpl } = installFetch({ grokStatus: 500 });
     const orch = new RelayOrchestrator({ config: config(), store: new MemoryRelayStore(), fetchImpl, now: () => 5_000 });
     const inbound = await orch.handleFeishuMessage(APP, message());
     expect(inbound.action).toBe("failed");
-    expect(replyPosts(calls)).toHaveLength(0);
+    expect(replyPosts(calls)).toHaveLength(1);
+    expect(replyText(replyPosts(calls)[0]!)).toBe(WAKE_NOTICE_TEXT);
     expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(1);
+    const deletedAt = calls.findIndex((call) => call.method === "DELETE");
+    const repliedAt = calls.findIndex((call) => call.method === "POST" && call.url.includes("/reply"));
+    expect(deletedAt).toBeGreaterThan(-1);
+    expect(deletedAt).toBeLessThan(repliedAt);
+    expect(JSON.stringify(calls)).not.toContain(TIMEOUT_NOTICE_TEXT);
     expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
+    expect(JSON.stringify(calls)).not.toContain("CrossMark");
   });
 
   it("still replies when a leftover live-until deadline has passed", async () => {
@@ -437,5 +460,125 @@ describe("reaction id parsing", () => {
     expect(reactionPosts(calls)[0]?.body).toContain("Status_PrivateMessage");
     expect(calls.some((call) => call.method === "DELETE" && call.url.endsWith(`/reactions/${encodeURIComponent(LONG_REACTION_ID)}`))).toBe(true);
     expect(JSON.stringify(calls)).not.toContain(PLACEHOLDER);
+  });
+});
+
+describe("status quote replies", () => {
+  it("rejects recipient ids on the skip tool", () => {
+    expect(readSkipReplyArgs({ relay_capability: "rcap_ok", chat_id: "oc_nope" })).toEqual({
+      ok: false,
+      error: "unexpected_recipient_field",
+    });
+    expect(readSkipReplyArgs({ relay_capability: "  rcap_ok  " })).toEqual({ ok: true, capabilityToken: "rcap_ok" });
+  });
+
+  it("removes only the thinking emoji when the bot skips the turn", async () => {
+    const { calls, fetchImpl } = installFetch();
+    const store = new MemoryRelayStore();
+    const orch = new RelayOrchestrator({ config: config(), store, fetchImpl, now: () => 5_000 });
+    const inbound = await orch.handleFeishuMessage(APP, message());
+    const skipped = await orch.declineFeishuReply({ capabilityToken: inbound.relayCapability! });
+    expect(skipped).toMatchObject({ ok: true, dryRun: false });
+    expect(replyPosts(calls)).toHaveLength(0);
+    expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(1);
+    expect((await store.getContext(inbound.relayCapability!, 5_000))?.turnOutcome).toBe("silent");
+    const late = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "还是回一句" });
+    expect(late).toEqual({ ok: false, error: "turn_declined" });
+    expect(replyPosts(calls)).toHaveLength(0);
+    expect(JSON.stringify(calls)).not.toContain(TIMEOUT_NOTICE_TEXT);
+    expect(JSON.stringify(calls)).not.toContain(WAKE_NOTICE_TEXT);
+    expect(JSON.stringify(calls)).not.toContain("CrossMark");
+  });
+
+  it("quotes the slow sentence once, then still sends a later formal reply", async () => {
+    const { calls, fetchImpl } = installFetch();
+    const store = new MemoryRelayStore();
+    let now = 5_000;
+    const orch = new RelayOrchestrator({
+      config: { ...config(), capabilityTtlMs: 30 * 60 * 1000 },
+      store,
+      fetchImpl,
+      now: () => now,
+    });
+    const inbound = await orch.handleFeishuMessage(APP, message());
+    now = 5_000 + SILENCE_NOTICE_MS - 1;
+    expect(await orch.sweepTimeoutNotices()).toMatchObject({ noticed: 0 });
+    expect(replyPosts(calls)).toHaveLength(0);
+    now = 5_000 + SILENCE_NOTICE_MS;
+    expect(await orch.sweepTimeoutNotices()).toMatchObject({ noticed: 1 });
+    expect(replyPosts(calls)).toHaveLength(1);
+    expect(replyText(replyPosts(calls)[0]!)).toBe(TIMEOUT_NOTICE_TEXT);
+    const deletedAt = calls.findIndex((call) => call.method === "DELETE");
+    const repliedAt = calls.findIndex((call) => call.method === "POST" && call.url.includes("/reply"));
+    expect(deletedAt).toBeGreaterThan(-1);
+    expect(deletedAt).toBeLessThan(repliedAt);
+    const held = await store.getContext(inbound.relayCapability!, now);
+    expect(held?.replyCompleted).toBe(false);
+    expect(held?.statusNotice).toBe("timeout");
+    expect(await orch.sweepTimeoutNotices()).toMatchObject({ noticed: 0 });
+    const answer = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
+    expect(answer.ok).toBe(true);
+    expect(replyPosts(calls)).toHaveLength(2);
+    expect(replyText(replyPosts(calls)[1]!)).toBe("正式答案");
+    const uuids = replyPosts(calls).map((call) => (JSON.parse(call.body) as { uuid?: string }).uuid);
+    expect(uuids[0]).toBeTruthy();
+    expect(uuids[0]).not.toBe(uuids[1]);
+    expect(JSON.stringify(calls)).not.toContain(WAKE_NOTICE_TEXT);
+    expect(JSON.stringify(calls)).not.toContain("CrossMark");
+  });
+
+  it("does not quote the slow sentence after an explicit skip", async () => {
+    const { calls, fetchImpl } = installFetch();
+    let now = 5_000;
+    const orch = new RelayOrchestrator({
+      config: { ...config(), capabilityTtlMs: 30 * 60 * 1000 },
+      store: new MemoryRelayStore(),
+      fetchImpl,
+      now: () => now,
+    });
+    const inbound = await orch.handleFeishuMessage(APP, message());
+    await orch.declineFeishuReply({ capabilityToken: inbound.relayCapability! });
+    now = 5_000 + SILENCE_NOTICE_MS;
+    expect(await orch.sweepTimeoutNotices()).toMatchObject({ noticed: 0 });
+    expect(replyPosts(calls)).toHaveLength(0);
+  });
+
+  it("sends the formal answer after a failed send without quoting either status sentence", async () => {
+    let replies = 0;
+    const calls: Call[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = String(init?.body ?? "");
+      calls.push({ url, method, body, authorization: "" });
+      if (url.includes("grok.example")) return new Response("ok", { status: 200 });
+      if (url.includes("tenant_access_token")) {
+        return Response.json({ code: 0, tenant_access_token: TOKEN, expire: 7200 });
+      }
+      if (url.includes("/reactions")) {
+        if (method === "DELETE") return Response.json({ code: 0, data: {} });
+        return Response.json({ code: 0, data: { reaction_id: REACTION } });
+      }
+      replies += 1;
+      if (replies === 1) return Response.json({ code: 230001, msg: "reply failed" });
+      return Response.json({ code: 0, data: { message_id: "om_answermessage1" } });
+    });
+    const orch = new RelayOrchestrator({ config: config(), store: new MemoryRelayStore(), fetchImpl, now: () => 5_000 });
+    const inbound = await orch.handleFeishuMessage(APP, message());
+    const first = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
+    const second = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式答案" });
+    expect(first.ok).toBe(false);
+    expect(second.ok).toBe(true);
+    expect(replyPosts(calls).map(replyText)).toEqual(["正式答案", "正式答案"]);
+    expect(JSON.stringify(calls)).not.toContain(TIMEOUT_NOTICE_TEXT);
+    expect(JSON.stringify(calls)).not.toContain(WAKE_NOTICE_TEXT);
+  });
+
+  it("declares a one-minute cron and no error emoji constant", () => {
+    const toml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+    expect(toml).toContain('crons = ["* * * * *"]');
+    const reaction = readFileSync(new URL("../src/feishu/reaction.ts", import.meta.url), "utf8");
+    expect(reaction).not.toContain("CrossMark");
+    expect(reaction).not.toContain("FAILURE_EMOJI");
   });
 });
