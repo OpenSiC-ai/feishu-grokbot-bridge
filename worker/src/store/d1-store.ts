@@ -1,7 +1,15 @@
 import { directHourBucket } from "../lib/id";
 import type { KnownDirectTarget, OpenInboundConversation } from "../relay/direct-target";
+import { NOTICE_CLAIM_MS, SILENCE_NOTICE_MS } from "../relay/status-notice";
 import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
-import type { DirectOutboundClaim, DirectOutboundRecord, OutboundClaim, RelayStore } from "./relay-store";
+import {
+  shouldKeepExpiredForNotice,
+  type DirectOutboundClaim,
+  type DirectOutboundRecord,
+  type OutboundClaim,
+  type RelayStore,
+  type StatusNoticeKind,
+} from "./relay-store";
 
 function rowToContext(row: Record<string, unknown>): RelayContext {
   return {
@@ -22,11 +30,24 @@ function rowToContext(row: Record<string, unknown>): RelayContext {
     expiresAtMs: Number(row.expires_at_ms),
     mentionedBot: Boolean(row.mentioned_bot),
     replyCompleted: Boolean(row.reply_completed),
+    turnOutcome: turnOutcome(row.turn_outcome),
+    statusNotice: statusNotice(row.status_notice),
+    noticeClaimMs: row.notice_claim_ms == null ? undefined : Number(row.notice_claim_ms),
     reactionId: row.reaction_id ? String(row.reaction_id) : undefined,
     reactionMessageId: row.reaction_message_id ? String(row.reaction_message_id) : undefined,
     reactionState: reactionState(row.reaction_state),
     reactionError: row.reaction_error ? String(row.reaction_error) : undefined,
   };
+}
+
+function turnOutcome(value: unknown): RelayContext["turnOutcome"] {
+  if (value === "silent" || value === "replied" || value === "open") return value;
+  return "open";
+}
+
+function statusNotice(value: unknown): RelayContext["statusNotice"] {
+  if (value === "none" || value === "claiming" || value === "timeout" || value === "wake") return value;
+  return "none";
 }
 
 function reactionState(value: unknown): RelayContext["reactionState"] {
@@ -111,10 +132,17 @@ export class D1RelayStore implements RelayStore {
     if (!row) return undefined;
     const rec = row as Record<string, unknown>;
     if (Number(rec.expires_at_ms) <= nowMs) {
-      await this.deleteContext(token);
+      const expired = rowToContext(rec);
+      if (!shouldKeepExpiredForNotice(expired, nowMs)) await this.deleteContext(token);
       return undefined;
     }
     return rowToContext(rec);
+  }
+
+  async getContextAny(token: string): Promise<RelayContext | undefined> {
+    const row = await this.db.prepare(`SELECT * FROM capabilities WHERE capability_token = ?`).bind(token).first();
+    if (!row) return undefined;
+    return rowToContext(row as Record<string, unknown>);
   }
 
   async getContextByCorrelation(correlationId: string, nowMs: number): Promise<RelayContext | undefined> {
@@ -135,11 +163,84 @@ export class D1RelayStore implements RelayStore {
   async markReplyCompleted(capabilityToken: string, nowMs: number): Promise<boolean> {
     const res = await this.db
       .prepare(
-        `UPDATE capabilities SET reply_completed = 1 WHERE capability_token = ? AND reply_completed = 0 AND expires_at_ms > ?`
+        `UPDATE capabilities SET reply_completed = 1, turn_outcome = 'replied'
+         WHERE capability_token = ? AND reply_completed = 0 AND expires_at_ms > ?`
       )
       .bind(capabilityToken, nowMs)
       .run();
     return (res.meta.changes ?? 0) === 1;
+  }
+
+  async claimSilence(capabilityToken: string, nowMs: number): Promise<boolean> {
+    const res = await this.db
+      .prepare(
+        `UPDATE capabilities SET turn_outcome = 'silent'
+         WHERE capability_token = ? AND expires_at_ms > ? AND reply_completed = 0 AND turn_outcome = 'open'`
+      )
+      .bind(capabilityToken, nowMs)
+      .run();
+    return (res.meta.changes ?? 0) === 1;
+  }
+
+  async listDueTimeoutTokens(nowMs: number, limit: number): Promise<string[]> {
+    const result = await this.db
+      .prepare(
+        `SELECT capability_token FROM capabilities
+         WHERE reply_completed = 0
+           AND turn_outcome = 'open'
+           AND reaction_state != 'none'
+           AND created_at_ms <= ?
+           AND (
+             status_notice = 'none'
+             OR (status_notice = 'claiming' AND IFNULL(notice_claim_ms, 0) <= ?)
+           )
+         ORDER BY created_at_ms ASC
+         LIMIT ?`
+      )
+      .bind(nowMs - SILENCE_NOTICE_MS, nowMs - NOTICE_CLAIM_MS, limit)
+      .all<{ capability_token: string }>();
+    return (result.results ?? []).map((row) => String(row.capability_token));
+  }
+
+  async claimNotice(
+    capabilityToken: string,
+    kind: StatusNoticeKind,
+    nowMs: number
+  ): Promise<RelayContext | undefined> {
+    const due = kind === "timeout" ? "AND created_at_ms <= ?" : "";
+    const res = await this.db
+      .prepare(
+        `UPDATE capabilities
+         SET status_notice = 'claiming', notice_claim_ms = ?
+         WHERE capability_token = ?
+           AND reply_completed = 0
+           AND turn_outcome = 'open'
+           AND reaction_state != 'none'
+           ${due}
+           AND (
+             status_notice = 'none'
+             OR (status_notice = 'claiming' AND IFNULL(notice_claim_ms, 0) <= ?)
+           )`
+      )
+      .bind(
+        ...(kind === "timeout"
+          ? [nowMs, capabilityToken, nowMs - SILENCE_NOTICE_MS, nowMs - NOTICE_CLAIM_MS]
+          : [nowMs, capabilityToken, nowMs - NOTICE_CLAIM_MS])
+      )
+      .run();
+    if ((res.meta.changes ?? 0) !== 1) return undefined;
+    return this.getContextAny(capabilityToken);
+  }
+
+  async settleNotice(capabilityToken: string, notice: "none" | StatusNoticeKind): Promise<void> {
+    await this.db
+      .prepare(
+        `UPDATE capabilities
+         SET status_notice = ?, notice_claim_ms = CASE WHEN ? = 'none' THEN NULL ELSE notice_claim_ms END
+         WHERE capability_token = ?`
+      )
+      .bind(notice, notice, capabilityToken)
+      .run();
   }
 
   async appendTurn(
@@ -352,7 +453,7 @@ export class D1RelayStore implements RelayStore {
     const result = await this.db
       .prepare(
         `SELECT chat_id, chat_kind, sender_open_id FROM capabilities
-         WHERE binding_id = ? AND reply_completed = 0 AND expires_at_ms > ?`
+         WHERE binding_id = ? AND reply_completed = 0 AND turn_outcome = 'open' AND expires_at_ms > ?`
       )
       .bind(bindingId, nowMs)
       .all();

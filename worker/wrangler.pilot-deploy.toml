@@ -11,6 +11,10 @@ main = "src/index.ts"
 compatibility_date = "2025-10-11"
 compatibility_flags = ["nodejs_compat"]
 
+# Once a minute. No resident process. Not active until the next deploy; this change does not deploy.
+[triggers]
+crons = ["* * * * *"]
+
 workers_dev = true
 
 [[d1_databases]]

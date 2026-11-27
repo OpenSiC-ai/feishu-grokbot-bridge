@@ -40,6 +40,18 @@ const FEISHU_SEND_REPLY_INPUT = {
   required: ["relay_capability", "text"],
 };
 
+const FEISHU_SKIP_REPLY_INPUT = {
+  type: "object" as const,
+  additionalProperties: false,
+  properties: {
+    relay_capability: {
+      type: "string",
+      description: "这次飞书入站 JSON 开头的 relay_capability，原样传入。",
+    },
+  },
+  required: ["relay_capability"],
+};
+
 const FEISHU_SEND_DIRECT_INPUT = {
   type: "object" as const,
   additionalProperties: false,
@@ -82,6 +94,15 @@ const FEISHU_SEND_DIRECT_INPUT = {
 
 type ReplyImageArg = { url?: string; image_key?: string; alt?: string };
 
+export function readSkipReplyArgs(
+  raw: Record<string, unknown> | undefined
+): { ok: true; capabilityToken: string } | { ok: false; error: "unexpected_recipient_field" | "invalid_or_expired_capability" } {
+  if (forbiddenRecipientFields(raw).length) return { ok: false, error: "unexpected_recipient_field" };
+  const token = typeof raw?.relay_capability === "string" ? raw.relay_capability.trim() : "";
+  if (!token) return { ok: false, error: "invalid_or_expired_capability" };
+  return { ok: true, capabilityToken: token };
+}
+
 export function buildMcpServer(orchestrator: RelayOrchestrator): McpServer {
   const server = new McpServer({
     name: "feishu-grokbot-bridge",
@@ -108,6 +129,26 @@ export function buildMcpServer(orchestrator: RelayOrchestrator): McpServer {
         format,
         images: normalizeImages(images),
       });
+      return {
+        content: [{ type: "text", text: JSON.stringify(result) }],
+        isError: !result.ok,
+      };
+    }
+  );
+
+  server.registerTool(
+    "feishu_skip_reply",
+    {
+      description:
+        "本轮不回复这条飞书入站。只认 relay_capability。中转只摘掉思考中表情，不发任何飞书消息，也不加别的表情。不能传 chat_id、open_id、bot_id、message_id、union_id、user_id 或 receive_id。",
+      inputSchema: fromJsonSchema<{ relay_capability: string }>(FEISHU_SKIP_REPLY_INPUT),
+    },
+    async (raw) => {
+      const parsed = readSkipReplyArgs(raw as Record<string, unknown>);
+      if (!parsed.ok) {
+        return { content: [{ type: "text", text: JSON.stringify(parsed) }], isError: true };
+      }
+      const result = await orchestrator.declineFeishuReply({ capabilityToken: parsed.capabilityToken });
       return {
         content: [{ type: "text", text: JSON.stringify(result) }],
         isError: !result.ok,

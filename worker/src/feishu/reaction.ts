@@ -52,7 +52,16 @@ export async function addThinkingReaction(
   messageId: string,
   deps: ReactionCallDeps
 ): Promise<ReactionCallResult> {
-  const called = await callReaction(binding, messageId, deps, { method: "POST" });
+  return addEmojiReaction(binding, messageId, RECEIPT_EMOJI_TYPE, deps);
+}
+
+async function addEmojiReaction(
+  binding: BindingConfig,
+  messageId: string,
+  emojiType: string,
+  deps: ReactionCallDeps
+): Promise<ReactionCallResult> {
+  const called = await callReaction(binding, messageId, deps, { method: "POST", emojiType });
   if (!called.ok || called.payload === undefined) return called.result;
   const read = readReactionId(called.payload);
   if (!read.reactionId) {
@@ -88,7 +97,7 @@ async function callReaction(
   binding: BindingConfig,
   messageId: string,
   deps: ReactionCallDeps,
-  call: { method: "POST" | "DELETE"; reactionId?: string }
+  call: { method: "POST" | "DELETE"; reactionId?: string; emojiType?: string }
 ): Promise<{ ok: true; payload?: unknown; result: ReactionCallResult } | { ok: false; result: ReactionCallResult }> {
   if (!deps.egressLive) return { ok: false, result: { ok: false, error: "feishu_egress_disabled" } };
   const origin = feishuOrigin(binding.feishuDomain);
@@ -117,7 +126,10 @@ async function callReaction(
           Authorization: `Bearer ${token.token}`,
           "Content-Type": "application/json; charset=utf-8",
         },
-        body: call.method === "POST" ? JSON.stringify({ reaction_type: { emoji_type: RECEIPT_EMOJI_TYPE } }) : undefined,
+        body:
+          call.method === "POST"
+            ? JSON.stringify({ reaction_type: { emoji_type: call.emojiType ?? RECEIPT_EMOJI_TYPE } })
+            : undefined,
       },
       deps.timeoutMs ?? 8_000
     );

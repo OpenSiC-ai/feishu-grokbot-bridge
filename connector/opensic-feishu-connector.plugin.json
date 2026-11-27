@@ -21,7 +21,9 @@
     "auth": "Authorization: Bearer <RELAY_MCP_HTTP_BEARER>",
     "tool": "feishu_send_reply",
     "inputs": ["relay_capability", "text"],
-    "does_not_accept": ["chat_id", "open_id", "bot_id"]
+    "skip_tool": "feishu_skip_reply",
+    "skip_inputs": ["relay_capability"],
+    "does_not_accept": ["chat_id", "open_id", "bot_id", "message_id", "union_id", "user_id", "receive_id"]
   },
   "feishu_ingress": {
     "method": "POST",

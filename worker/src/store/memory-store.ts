@@ -1,7 +1,16 @@
 import { directHourBucket } from "../lib/id";
 import type { KnownDirectTarget, OpenInboundConversation } from "../relay/direct-target";
 import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
-import type { DirectOutboundClaim, DirectOutboundRecord, OutboundClaim, RelayStore } from "./relay-store";
+import {
+  shouldKeepExpiredForNotice,
+  timeoutNoticeDue,
+  type DirectOutboundClaim,
+  type DirectOutboundRecord,
+  type OutboundClaim,
+  type RelayStore,
+  type StatusNoticeKind,
+} from "./relay-store";
+import { NOTICE_CLAIM_MS } from "../relay/status-notice";
 
 /** In-memory store for worker unit tests (canonical semantics). */
 export class MemoryRelayStore implements RelayStore {
@@ -43,11 +52,16 @@ export class MemoryRelayStore implements RelayStore {
 
   async getContext(token: string, nowMs: number): Promise<RelayContext | undefined> {
     const ctx = this.capabilities.get(token);
-    if (!ctx || ctx.expiresAtMs <= nowMs) {
-      this.capabilities.delete(token);
+    if (!ctx) return undefined;
+    if (ctx.expiresAtMs <= nowMs) {
+      if (!shouldKeepExpiredForNotice(ctx, nowMs)) this.capabilities.delete(token);
       return undefined;
     }
     return ctx;
+  }
+
+  async getContextAny(token: string): Promise<RelayContext | undefined> {
+    return this.capabilities.get(token);
   }
 
   async getContextByCorrelation(correlationId: string, nowMs: number): Promise<RelayContext | undefined> {
@@ -65,8 +79,53 @@ export class MemoryRelayStore implements RelayStore {
     const ctx = await this.getContext(capabilityToken, nowMs);
     if (!ctx || ctx.replyCompleted) return false;
     ctx.replyCompleted = true;
+    ctx.turnOutcome = "replied";
     this.capabilities.set(capabilityToken, ctx);
     return true;
+  }
+
+  async claimSilence(capabilityToken: string, nowMs: number): Promise<boolean> {
+    const ctx = this.capabilities.get(capabilityToken);
+    if (!ctx || ctx.expiresAtMs <= nowMs || ctx.replyCompleted) return false;
+    if ((ctx.turnOutcome ?? "open") !== "open") return false;
+    ctx.turnOutcome = "silent";
+    return true;
+  }
+
+  async listDueTimeoutTokens(nowMs: number, limit: number): Promise<string[]> {
+    const tokens: string[] = [];
+    for (const ctx of this.capabilities.values()) {
+      if (!timeoutNoticeDue(ctx, nowMs)) continue;
+      tokens.push(ctx.capabilityToken);
+      if (tokens.length >= limit) break;
+    }
+    return tokens;
+  }
+
+  async claimNotice(
+    capabilityToken: string,
+    kind: StatusNoticeKind,
+    nowMs: number
+  ): Promise<RelayContext | undefined> {
+    const ctx = this.capabilities.get(capabilityToken);
+    if (!ctx || ctx.replyCompleted || (ctx.turnOutcome ?? "open") !== "open") return undefined;
+    const notice = ctx.statusNotice ?? "none";
+    if (notice === "timeout" || notice === "wake") return undefined;
+    if (notice === "claiming" && (ctx.noticeClaimMs ?? 0) > nowMs - NOTICE_CLAIM_MS) return undefined;
+    if (kind === "timeout" && !timeoutNoticeDue({ ...ctx, statusNotice: notice === "claiming" ? "claiming" : "none" }, nowMs)) {
+      return undefined;
+    }
+    if (kind === "wake" && (ctx.reactionState ?? "none") === "none") return undefined;
+    ctx.statusNotice = "claiming";
+    ctx.noticeClaimMs = nowMs;
+    return ctx;
+  }
+
+  async settleNotice(capabilityToken: string, notice: "none" | StatusNoticeKind): Promise<void> {
+    const ctx = this.capabilities.get(capabilityToken);
+    if (!ctx) return;
+    ctx.statusNotice = notice;
+    if (notice === "none") ctx.noticeClaimMs = undefined;
   }
 
   async appendTurn(
@@ -180,7 +239,12 @@ export class MemoryRelayStore implements RelayStore {
   async listOpenInboundConversations(bindingId: string, nowMs: number): Promise<OpenInboundConversation[]> {
     const open: OpenInboundConversation[] = [];
     for (const ctx of this.capabilities.values()) {
-      if (ctx.bindingId === bindingId && !ctx.replyCompleted && ctx.expiresAtMs > nowMs) {
+      if (
+        ctx.bindingId === bindingId &&
+        !ctx.replyCompleted &&
+        (ctx.turnOutcome ?? "open") === "open" &&
+        ctx.expiresAtMs > nowMs
+      ) {
         open.push({ chatId: ctx.chatId, chatKind: ctx.chatKind, senderOpenId: ctx.senderOpenId });
       }
     }
