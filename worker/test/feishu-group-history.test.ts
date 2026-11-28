@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { RelayConfig } from "../src/config";
 import {
   GROUP_HISTORY_PAGE_SIZE,
+  REPLIED_TO_MAX_CHARS,
   isFeishuGroupHistoryUrl,
   loadDirectReplyContext,
   loadGroupMentionContext,
@@ -46,12 +47,18 @@ function messageItem(opts: {
   messageId: string;
   text?: string;
   msgType?: string;
+  content?: string;
   deleted?: boolean;
   senderId?: string;
   senderType?: string;
   senderName?: string;
   createTime?: string;
 }) {
+  const content =
+    opts.content ??
+    (opts.text !== undefined || !opts.msgType || opts.msgType === "text"
+      ? JSON.stringify({ text: opts.text ?? "" })
+      : "{}");
   return {
     message_id: opts.messageId,
     msg_type: opts.msgType ?? "text",
@@ -63,7 +70,7 @@ function messageItem(opts: {
       sender_type: opts.senderType ?? "user",
       name: opts.senderName,
     },
-    body: opts.text !== undefined || !opts.msgType || opts.msgType === "text" ? { content: JSON.stringify({ text: opts.text ?? "" }) } : { content: "{}" },
+    body: { content },
   };
 }
 
@@ -258,6 +265,52 @@ describe("group history helpers", () => {
     expect(result.replied_to).toBeUndefined();
     expect(result.group_history_error).toBe("feishu_group_history_unavailable");
     expect(result.group_recent?.length).toBeGreaterThan(0);
+  });
+
+  it("extracts post text on the group path for replied_to and group_recent", async () => {
+    const recentSentence = "群里这句富文本原句还在";
+    const quoted = "被引用的原句：先看机器人这句。";
+    const { fetchImpl } = historyFetch({
+      listBody: {
+        code: 0,
+        data: {
+          items: [
+            messageItem({
+              messageId: OLDER,
+              msgType: "post",
+              senderName: "同事乙",
+              content: JSON.stringify({
+                zh_cn: { content: [[{ tag: "md", text: `**提示**\n\n${recentSentence}` }]] },
+              }),
+            }),
+          ],
+        },
+      },
+      getBody: {
+        code: 0,
+        data: {
+          items: [
+            messageItem({
+              messageId: PARENT,
+              msgType: "post",
+              senderType: "app",
+              senderId: BOT,
+              content: JSON.stringify({
+                content_v2: [[{ tag: "md", text: quoted }]],
+              }),
+            }),
+          ],
+        },
+      },
+    });
+    const result = await loadGroupMentionContext(liveConfig().bindings[0]!, parsedGroup({ parentId: PARENT }), {
+      fetchImpl,
+      botOpenId: BOT,
+    });
+    expect(result.group_recent?.[0]?.speaker).toBe("同事乙");
+    expect(result.group_recent?.[0]?.text).toContain(recentSentence);
+    expect(result.group_recent?.[0]?.text).not.toBe("[富文本]");
+    expect(result.replied_to).toEqual({ speaker: "机器人", text: quoted });
   });
 });
 
@@ -509,6 +562,252 @@ describe("p2p quote reply", () => {
     });
     expect(same).toEqual({});
     expect(calls).toEqual([]);
+  });
+
+  it("writes the bot post sentence into replied_to instead of the rich-text placeholder", async () => {
+    const sentence = "请看这句原话：明天再试。";
+    const imageKey = "img_parentpic0001";
+    const { fetchImpl, calls } = directReplyFetch({
+      getBody: {
+        code: 0,
+        data: {
+          items: [
+            messageItem({
+              messageId: PARENT,
+              msgType: "post",
+              senderId: BOT,
+              senderType: "app",
+              content: JSON.stringify({
+                title: "回复标题",
+                content: [[{ tag: "text", text: "被转换掉的旧正文", style: [] }]],
+                content_v2: [
+                  [
+                    {
+                      tag: "md",
+                      text: `## 结论\n\n**${sentence}**\n<at user_id="${SENDER}"></at>\n![img](${imageKey})\n编号 ${SENDER}`,
+                    },
+                  ],
+                ],
+              }),
+            }),
+          ],
+        },
+      },
+    });
+    const store = new MemoryRelayStore();
+    await store.appendTurn("pilot-jiang-sicheng", P2P_CHAT, SENDER, undefined, { role: "user", text: "上一轮" });
+    const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
+    const result = await orch.handleFeishuMessage(APP, parsedP2p({ parentId: PARENT }));
+    expect(result.action).toBe("dispatched");
+    const raw = calls.find((call) => call.url === WEBHOOK)!.body;
+    const envelope = JSON.parse(raw) as {
+      message: {
+        text: string;
+        prior_turns?: string[];
+        group_recent?: unknown;
+        group_history_error?: string;
+        replied_to?: { speaker: string; text: string };
+      };
+    };
+    expect(envelope.message.text).toBe("OK");
+    expect(envelope.message.prior_turns).toEqual(["user:上一轮"]);
+    expect(envelope.message.group_recent).toBeUndefined();
+    expect(envelope.message.group_history_error).toBeUndefined();
+    expect(envelope.message.replied_to?.speaker).toBe("机器人");
+    expect(envelope.message.replied_to?.text).toContain(sentence);
+    expect(envelope.message.replied_to?.text).toContain("回复标题");
+    expect(envelope.message.replied_to?.text).toContain("结论");
+    expect(envelope.message.replied_to?.text).not.toBe("[富文本]");
+    expect(envelope.message.replied_to?.text).not.toContain("被转换掉的旧正文");
+    expect(JSON.stringify(envelope.message.replied_to)).not.toContain(imageKey);
+    expect(JSON.stringify(envelope.message.replied_to)).not.toContain(SENDER);
+    expect(JSON.stringify(envelope.message.replied_to)).not.toContain(PARENT);
+    expect(JSON.stringify(envelope.message.replied_to)).not.toContain(P2P_CHAT);
+    expect(raw).toContain("编号 [id]");
+    const stored = await store.getTurns("pilot-jiang-sicheng", P2P_CHAT, SENDER, undefined);
+    expect(stored).toEqual(["user:上一轮", "user:OK"]);
+    expect(stored.join("")).not.toContain(sentence);
+  });
+
+  it("reads post, markdown, and card parents as prose, and keeps opaque types as placeholders", async () => {
+    const cases: Array<{ content: string; msgType: string; expectText: (text: string) => void }> = [
+      {
+        msgType: "post",
+        content: JSON.stringify({
+          zh_cn: { content: [[{ tag: "md", text: "## 标题\n\n请看这句原话：明天再试。" }]] },
+        }),
+        expectText: (text) => {
+          expect(text).toContain("请看这句原话：明天再试。");
+          expect(text).toContain("标题");
+          expect(text).not.toBe("[富文本]");
+        },
+      },
+      {
+        msgType: "post",
+        content: JSON.stringify({
+          content: [
+            [
+              { tag: "text", text: "第一行:", style: ["bold"] },
+              { tag: "a", href: "https://open.feishu.cn", text: "超链接" },
+              { tag: "at", user_id: SENDER, user_name: "同事甲" },
+            ],
+            [{ tag: "img", image_key: "img_onlypic0001" }],
+            [{ tag: "text", text: "第二行文本测试" }],
+          ],
+        }),
+        expectText: (text) => {
+          expect(text).toContain("第一行:");
+          expect(text.indexOf("第一行:")).toBeLessThan(text.indexOf("超链接"));
+          expect(text.indexOf("超链接")).toBeLessThan(text.indexOf("@同事甲"));
+          expect(text.indexOf("@同事甲")).toBeLessThan(text.indexOf("第二行文本测试"));
+          expect(text).toContain("[图片]");
+          expect(text).not.toContain("img_onlypic0001");
+          expect(text).not.toContain(SENDER);
+          expect(text).not.toBe("[富文本]");
+        },
+      },
+      {
+        msgType: "interactive",
+        content: JSON.stringify({
+          title: "卡片标题",
+          elements: [
+            [{ tag: "text", text: "卡片里的原句" }],
+            [{ tag: "button", text: "主按钮", type: "primary" }],
+            [{ tag: "note", elements: [{ tag: "text", text: "备注里还有一句" }] }],
+          ],
+        }),
+        expectText: (text) => {
+          expect(text).toContain("卡片标题");
+          expect(text).toContain("卡片里的原句");
+          expect(text).toContain("主按钮");
+          expect(text).toContain("备注里还有一句");
+          expect(text.indexOf("卡片标题")).toBeLessThan(text.indexOf("卡片里的原句"));
+          expect(text).not.toBe("[富文本]");
+        },
+      },
+      {
+        msgType: "interactive",
+        content: JSON.stringify({
+          schema: "2.0",
+          header: { title: { tag: "plain_text", content: "今日安排" } },
+          body: { elements: [{ tag: "markdown", content: "下午三点开会，这是原句。" }] },
+        }),
+        expectText: (text) => {
+          expect(text).toContain("今日安排");
+          expect(text).toContain("下午三点开会，这是原句。");
+          expect(text.indexOf("今日安排")).toBeLessThan(text.indexOf("下午三点开会，这是原句。"));
+        },
+      },
+      {
+        msgType: "image",
+        content: JSON.stringify({ image_key: "img_hardimage0001" }),
+        expectText: (text) => {
+          expect(text).toBe("[图片]");
+          expect(text).not.toContain("img_hardimage0001");
+        },
+      },
+      {
+        msgType: "audio",
+        content: JSON.stringify({ file_key: "file_voice0001", duration: 2000 }),
+        expectText: (text) => {
+          expect(text).toBe("[媒体]");
+          expect(text).not.toContain("file_voice0001");
+        },
+      },
+      {
+        msgType: "file",
+        content: JSON.stringify({ file_key: "file_doc0001", file_name: "说明.txt" }),
+        expectText: (text) => {
+          expect(text).toBe("[文件]");
+          expect(text).not.toContain("file_doc0001");
+        },
+      },
+      {
+        msgType: "share_user",
+        content: JSON.stringify({ user_id: SENDER }),
+        expectText: (text) => {
+          expect(text).toBe("[富文本]");
+          expect(text).not.toContain(SENDER);
+        },
+      },
+      {
+        msgType: "system",
+        content: JSON.stringify({
+          template: "{from_user} invited {to_chatters} to this chat.",
+          from_user: ["机器人"],
+          to_chatters: ["小明", SENDER],
+        }),
+        expectText: (text) => {
+          expect(text).toContain("机器人 invited 小明");
+          expect(text).not.toContain(SENDER);
+        },
+      },
+      {
+        msgType: "location",
+        content: JSON.stringify({ name: "西湖", longitude: "120.1", latitude: "30.2" }),
+        expectText: (text) => {
+          expect(text).toBe("西湖");
+          expect(text).not.toContain("120.1");
+        },
+      },
+    ];
+
+    for (const item of cases) {
+      const { fetchImpl } = directReplyFetch({
+        getBody: {
+          code: 0,
+          data: {
+            items: [
+              messageItem({
+                messageId: PARENT,
+                msgType: item.msgType,
+                senderId: BOT,
+                senderType: "app",
+                content: item.content,
+              }),
+            ],
+          },
+        },
+      });
+      const result = await loadDirectReplyContext(liveConfig().bindings[0]!, parsedP2p({ parentId: PARENT }), {
+        fetchImpl,
+        botOpenId: BOT,
+      });
+      expect(result.replied_to?.speaker).toBe("机器人");
+      item.expectText(result.replied_to?.text ?? "");
+      expect(JSON.stringify(result.replied_to)).not.toContain(PARENT);
+      expect(JSON.stringify(result.replied_to)).not.toContain(BOT);
+    }
+  });
+
+  it("clips a long rich-text parent to the replied_to budget", async () => {
+    const sentence = "请看这句原话：明天再试。";
+    const { fetchImpl } = directReplyFetch({
+      getBody: {
+        code: 0,
+        data: {
+          items: [
+            messageItem({
+              messageId: PARENT,
+              msgType: "post",
+              senderId: BOT,
+              senderType: "app",
+              content: JSON.stringify({
+                content_v2: [[{ tag: "md", text: `${sentence}${"啊".repeat(900)}` }]],
+              }),
+            }),
+          ],
+        },
+      },
+    });
+    const result = await loadDirectReplyContext(liveConfig().bindings[0]!, parsedP2p({ parentId: PARENT }), {
+      fetchImpl,
+      botOpenId: BOT,
+    });
+    expect(result.replied_to?.text.startsWith(sentence)).toBe(true);
+    expect(result.replied_to?.text.endsWith("…")).toBe(true);
+    expect(result.replied_to?.text.length).toBe(REPLIED_TO_MAX_CHARS);
+    expect(result.replied_to?.text).not.toBe("[富文本]");
   });
 
   it("uses a role marker and redacts raw ids when the parent has no display name", async () => {
