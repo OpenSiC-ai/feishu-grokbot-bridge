@@ -1,12 +1,12 @@
 import { parseBindingsDocument } from "../config-bindings";
 import type { BindingConfig } from "../config";
-import { BINDING_SECRETS_MASTER_ENV } from "../env";
 import { safeJsonForLog } from "../lib/redact";
 import {
-  openBindingSecrets,
-  sealBindingSecrets,
-  type BindingConnectionSecrets,
-} from "./binding-secrets";
+  PLAIN_SECRET_COLUMNS,
+  normalizePlainSecrets,
+  plainSecretsFromRow,
+  type PlainSecretFields,
+} from "./binding-plain-sql";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OFFICIAL_DOMAINS = new Set(["https://open.feishu.cn", "https://open.larksuite.com"]);
@@ -189,43 +189,58 @@ export function appendStoredBindings(base: BindingConfig[], stored: BindingConfi
   return next;
 }
 
-const loggedSecretFailures = new Set<string>();
-
 /**
- * Append one settings row and its ciphertext. The settings row has no secret values.
- * A failed ciphertext write removes the settings row just inserted.
+ * Append one settings row whose connection secrets are plaintext columns.
+ * *_env names are left null. The identity object must not itself carry secret values.
  */
-export async function insertSealedBinding(
+export async function insertPlainBinding(
   db: D1Database,
   input: unknown,
-  secrets: BindingConnectionSecrets,
-  masterKey: string,
+  secrets: PlainSecretFields,
   nowMs: number
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const parsed = parseBindingSetting(input);
   if (!parsed.ok) return parsed;
+  const plain = normalizePlainSecrets(secrets);
+  if (!plain.ok) return plain;
   const setting = parsed.setting;
-  const sealed = await sealBindingSecrets(masterKey, setting.bindingId, secrets);
-  if (!sealed.ok) return sealed;
-  const inserted = await insertBindingSetting(db, input, nowMs);
-  if (!inserted.ok) return inserted;
+  const stored = plain.secrets;
   try {
     await db
       .prepare(
-        `INSERT INTO binding_secret_ciphertext (binding_id, ciphertext, created_at_ms, updated_at_ms)
-         VALUES (?,?,?,?)`
+        `INSERT INTO binding_settings (
+          binding_id, grok_bot_id, feishu_app_id, feishu_domain, bot_open_id,
+          app_secret_env, encrypt_key_env, verification_token_env,
+          grok_webhook_url_env, grok_webhook_bearer_env,
+          group_response, created_at_ms, updated_at_ms,
+          app_secret, encrypt_key, verification_token, grok_webhook_url, grok_webhook_bearer
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       )
-      .bind(setting.bindingId, sealed.ciphertext, nowMs, nowMs)
+      .bind(
+        setting.bindingId,
+        setting.grokBotId ?? null,
+        setting.feishuAppId,
+        setting.feishuDomain,
+        setting.botOpenId ?? null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        setting.groupResponse,
+        nowMs,
+        nowMs,
+        stored.appSecret ?? null,
+        stored.encryptKey ?? null,
+        stored.verificationToken ?? null,
+        stored.grokWebhookUrl ?? null,
+        stored.grokWebhookBearer ?? null
+      )
       .run();
     return { ok: true };
   } catch (error) {
-    await db
-      .prepare(`DELETE FROM binding_settings WHERE binding_id = ? AND created_at_ms = ?`)
-      .bind(setting.bindingId, nowMs)
-      .run()
-      .catch(() => undefined);
     const message = error instanceof Error ? error.message : String(error);
-    if (message.toLowerCase().includes("unique")) return { ok: false, error: "binding_secrets_conflict" };
+    if (message.toLowerCase().includes("unique")) return { ok: false, error: "binding_settings_conflict" };
     return { ok: false, error: "binding_secrets_invalid" };
   }
 }
@@ -277,44 +292,40 @@ const SELECT_SETTINGS = `SELECT binding_id, grok_bot_id, feishu_app_id, feishu_d
   grok_webhook_url_env, grok_webhook_bearer_env, group_response
   FROM binding_settings ORDER BY binding_id ASC`;
 
+const SELECT_SETTINGS_WITH_SECRETS = `SELECT binding_id, grok_bot_id, feishu_app_id, feishu_domain, bot_open_id,
+  app_secret_env, encrypt_key_env, verification_token_env,
+  grok_webhook_url_env, grok_webhook_bearer_env, group_response,
+  app_secret, encrypt_key, verification_token, grok_webhook_url, grok_webhook_bearer
+  FROM binding_settings ORDER BY binding_id ASC`;
+
 export async function readStoredBindings(
   db: D1Database,
   env: Record<string, string | undefined>
 ): Promise<StoredBindingSetting[]> {
-  let results: unknown[];
-  try {
-    const query = await db.prepare(SELECT_SETTINGS).all();
-    results = query.results ?? [];
-  } catch (error) {
-    if (!missingTable(error)) {
-      console.log(safeJsonForLog({ msg: "binding_settings", action: "read_failed" }));
-    }
-    return [];
-  }
+  const results = await readSettingRows(db);
+  if (!results) return [];
   if (results.length > MAX_STORED_BINDINGS) {
     console.log(safeJsonForLog({ msg: "binding_settings", action: "rejected", detail: "too_many" }));
     return [];
   }
-  const ciphertext = await readCiphertextByBinding(db);
-  const lookupEnv = envWithoutMasterKey(env);
-  const masterKey = env[BINDING_SECRETS_MASTER_ENV];
   const stored: StoredBindingSetting[] = [];
   for (const item of results) {
-    const setting = parseBindingSetting(withoutNulls(item));
+    const row = withoutNulls(item);
+    const plain = plainSecretsFromRow(row);
+    for (const column of PLAIN_SECRET_COLUMNS) delete row[column];
+    const setting = parseBindingSetting(row);
     if (!setting.ok) {
       console.log(safeJsonForLog({ msg: "binding_settings", action: "row_rejected" }));
       continue;
     }
-    const sealed = ciphertext?.get(setting.setting.bindingId);
-    if (ciphertext && sealed) {
-      const opened = await openSealed(setting.setting.bindingId, sealed, masterKey);
-      const binding = opened
-        ? bindingFromDecrypted(setting.setting, opened)
+    if (plain.active) {
+      const binding = hasPlainSecret(plain.secrets)
+        ? bindingFromPlain(setting.setting, plain.secrets)
         : bindingWithoutSecrets(setting.setting);
       stored.push({ binding, groupResponse: setting.setting.groupResponse });
       continue;
     }
-    const binding = bindingFromSetting(setting.setting, lookupEnv);
+    const binding = bindingFromSetting(setting.setting, env);
     if (!binding) {
       console.log(safeJsonForLog({ msg: "binding_settings", action: "row_rejected" }));
       continue;
@@ -324,62 +335,33 @@ export async function readStoredBindings(
   return stored;
 }
 
-/**
- * Ciphertext wins over *_env. A missing or unreadable ciphertext table leaves
- * the map empty or undefined so callers keep the env-secret fallback.
- * undefined means the read failed for a reason other than a missing table.
- */
-async function readCiphertextByBinding(db: D1Database): Promise<Map<string, string> | undefined> {
+/** null means the settings table is missing or unreadable. Callers keep the env binding list. */
+async function readSettingRows(db: D1Database): Promise<unknown[] | null> {
   try {
-    const query = await db
-      .prepare(`SELECT binding_id, ciphertext FROM binding_secret_ciphertext ORDER BY binding_id ASC`)
-      .all();
-    const results = query.results ?? [];
-    if (results.length > MAX_STORED_BINDINGS) {
-      console.log(safeJsonForLog({ msg: "binding_secrets", action: "rejected", detail: "too_many" }));
-      return undefined;
-    }
-    const map = new Map<string, string>();
-    for (const item of results) {
-      if (!item || typeof item !== "object") continue;
-      const row = item as { binding_id?: unknown; ciphertext?: unknown };
-      if (typeof row.binding_id !== "string" || typeof row.ciphertext !== "string") continue;
-      const token = row.ciphertext.trim();
-      if (token) map.set(row.binding_id, token);
-    }
-    return map;
+    const query = await db.prepare(SELECT_SETTINGS_WITH_SECRETS).all();
+    return query.results ?? [];
   } catch (error) {
-    if (missingTable(error)) return new Map();
-    console.log(safeJsonForLog({ msg: "binding_secrets", action: "read_failed" }));
-    return undefined;
+    if (!missingColumn(error)) {
+      if (!missingTable(error)) console.log(safeJsonForLog({ msg: "binding_settings", action: "read_failed" }));
+      return null;
+    }
+  }
+  try {
+    const query = await db.prepare(SELECT_SETTINGS).all();
+    return query.results ?? [];
+  } catch (error) {
+    if (!missingTable(error)) console.log(safeJsonForLog({ msg: "binding_settings", action: "read_failed" }));
+    return null;
   }
 }
 
-async function openSealed(
-  bindingId: string,
-  ciphertext: string,
-  masterKey: string | undefined
-): Promise<BindingConnectionSecrets | undefined> {
-  if (!masterKey?.trim()) {
-    logSecretFailure("master_key_missing", bindingId);
-    return undefined;
-  }
-  const opened = await openBindingSecrets(masterKey, bindingId, ciphertext);
-  if (!opened.ok) {
-    logSecretFailure(opened.error === "master_key_invalid" ? "master_key_invalid" : "decrypt_failed", bindingId);
-    return undefined;
-  }
-  return opened.secrets;
+function hasPlainSecret(secrets: PlainSecretFields): boolean {
+  return Boolean(
+    secrets.appSecret || secrets.encryptKey || secrets.verificationToken || secrets.grokWebhookUrl || secrets.grokWebhookBearer
+  );
 }
 
-function logSecretFailure(action: string, bindingId: string): void {
-  const key = `${action}:${bindingId}`;
-  if (loggedSecretFailures.has(key)) return;
-  loggedSecretFailures.add(key);
-  console.log(safeJsonForLog({ msg: "binding_secrets", action, binding_id: bindingId }));
-}
-
-function bindingFromDecrypted(setting: BindingSettingWrite, secrets: BindingConnectionSecrets): BindingConfig {
+function bindingFromPlain(setting: BindingSettingWrite, secrets: PlainSecretFields): BindingConfig {
   return {
     ...bindingWithoutSecrets(setting),
     grokWebhookUrl: secrets.grokWebhookUrl,
@@ -402,13 +384,6 @@ function bindingWithoutSecrets(setting: BindingSettingWrite): BindingConfig {
   };
 }
 
-function envWithoutMasterKey(env: Record<string, string | undefined>): Record<string, string | undefined> {
-  if (!(BINDING_SECRETS_MASTER_ENV in env)) return env;
-  const copy = { ...env };
-  delete copy[BINDING_SECRETS_MASTER_ENV];
-  return copy;
-}
-
 function withoutNulls(item: unknown): Record<string, unknown> {
   if (!item || typeof item !== "object") return {};
   const out: Record<string, unknown> = {};
@@ -421,4 +396,9 @@ function withoutNulls(item: unknown): Record<string, unknown> {
 function missingTable(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return message.toLowerCase().includes("no such table");
+}
+
+function missingColumn(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.toLowerCase().includes("no such column");
 }

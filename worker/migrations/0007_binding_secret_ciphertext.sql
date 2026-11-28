@@ -1,13 +1,7 @@
--- Per-binding connection secrets, ciphertext only.
--- One Worker secret, RELAY_BINDING_SECRETS_KEY, unwraps every row.
--- This table stores an opaque v1 token. It does not store plaintext
--- app secrets, encrypt keys, verification tokens, webhook URLs, or bearers.
--- Schema only. Do not apply this file to production from this change.
--- At cutover, run this single statement with the Cloudflare D1 HTTP query API
--- (POST /accounts/{account_id}/d1/database/{database_id}/query), the same
--- pattern as 0005_status_notice.sql and 0006_binding_settings.sql.
--- Apply 0006 first when that table is not already present. This statement
--- does not insert a binding and does not change observability, logpush, or cron.
+-- Leftover table. Already applied in production, empty, and not read.
+-- Do not drop it. Do not insert rows. Do not add a master key.
+-- Connection secrets are plaintext columns in 0008_binding_plain_secrets.sql.
+-- The CREATE below is unchanged so an already-applied database is left as it is.
 
 CREATE TABLE IF NOT EXISTS binding_secret_ciphertext (
   binding_id TEXT PRIMARY KEY,

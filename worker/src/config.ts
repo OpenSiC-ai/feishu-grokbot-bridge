@@ -102,8 +102,8 @@ function bindingsFromEnv(env: Env, bindingId: string): BindingConfig[] {
  * Env bindings, then any D1 binding_settings rows whose id and app id are new.
  * A missing or empty table leaves the env list unchanged. Invalid RELAY_BINDINGS_JSON
  * stays fail-closed and does not revive rows from the table.
- * Load order is unchanged. A stored row that has ciphertext uses only the
- * decrypted payload. A stored row with no ciphertext still resolves *_env names.
+ * Load order is unchanged. A stored row with plaintext secret columns uses only
+ * those values. A stored row with none still resolves its *_env names.
  */
 export async function loadRelayConfig(env: Env): Promise<RelayConfig> {
   const base = loadWorkerConfig(env);

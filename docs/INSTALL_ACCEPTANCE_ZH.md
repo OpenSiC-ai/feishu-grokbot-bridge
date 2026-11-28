@@ -20,7 +20,7 @@ node connector/drill-install.mjs
 
 两条都应成功。演练会拒绝把 `app_secret` 直接写进文件。`secret_env` 里只能是环境变量名。
 
-当前试点 Worker 仍是原来那组绑定，不因为示例里的第二条就自动多出 Secret。`RELAY_BINDINGS_JSON` 未设置，并且 D1 表 `binding_settings` 不存在或没有行时，线上行为还是原来的单条 `PILOT_*` 绑定。运维在切流时才应用 `worker/migrations/0006_binding_settings.sql` 和 `worker/migrations/0007_binding_secret_ciphertext.sql`，并配置一把主密钥 `RELAY_BINDING_SECRETS_KEY`。追加的绑定把连接密钥封成密文写入 `binding_secret_ciphertext`，不为每个 bot 新增 Worker Secret，明文不进表。没有密文时，原来的 `PILOT_*` 绑定仍用环境 Secret。新行不能替换已有 binding id 或飞书 app id。`group_response` 只是预留，本版不按它过滤。这次没有对生产执行这些迁移。写法见 `docs/BINDING_SECRETS_ZH.md`。`connector/deploy-worker.sh pilot-update` 会继承 GET settings 返回的每一个名字，不再按写死的 18 项名单删除多出来的绑定。只有 `RELAY_LIVE_UNTIL_MS` 和 `RELAY_BINDINGS_JSON` 可以额外写成明文。`RELAY_LIVE_UNTIL_MS` 只是遗留明文，Worker 不再用它门控。`init` 是另一条命令，给新 Worker 写安全默认值，不复制试点名单，也不写入 Secret 值。那一步没有在生产做过。
+当前试点 Worker 仍是原来那组绑定，不因为示例里的第二条就自动多出 Secret。`RELAY_BINDINGS_JSON` 未设置，并且 D1 表 `binding_settings` 不存在或没有行时，线上行为还是原来的单条 `PILOT_*` 绑定。运维在切流时才应用 `worker/migrations/0008_binding_plain_secrets.sql`，把连接密钥以明文列写入 `binding_settings`。不为每个 bot 新增 Worker Secret，也不配置主密钥。0007 密文表已在生产且为空，运行时不读。没有明文列时，原来的 `PILOT_*` 绑定仍用环境 Secret。新行不能替换已有 binding id 或飞书 app id。`group_response` 只是预留，本版不按它过滤。这次没有对生产执行 0008。写法见 `docs/BINDING_SECRETS_ZH.md`。`connector/deploy-worker.sh pilot-update` 会继承 GET settings 返回的每一个名字，不再按写死的 18 项名单删除多出来的绑定。只有 `RELAY_LIVE_UNTIL_MS` 和 `RELAY_BINDINGS_JSON` 可以额外写成明文。`RELAY_LIVE_UNTIL_MS` 只是遗留明文，Worker 不再用它门控。`init` 是另一条命令，给新 Worker 写安全默认值，不复制试点名单，也不写入 Secret 值。那一步没有在生产做过。
 
 真实派发和飞书出站只看四个开关：`RELAY_DRY_RUN`、`RELAY_GROK_DISPATCH_LIVE`、`RELAY_FEISHU_EGRESS_LIVE`、`ENABLE_PILOT_SYNTHETIC_INGRESS`。时间窗口门控已移除；`RELAY_LIVE_UNTIL_MS` 即使仍在 settings 里（缺值、写错、已到期或写成 2100）也不再关窗。默认 `RELAY_DRY_RUN=true` 时本来就不发。
 

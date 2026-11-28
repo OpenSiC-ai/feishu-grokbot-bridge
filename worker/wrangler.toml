@@ -38,9 +38,8 @@ PILOT_FEISHU_DOMAIN = "https://open.feishu.cn"
 # PILOT_FEISHU_ENCRYPT_KEY          event Encrypt Key (ingress decrypt + signature)
 # PILOT_FEISHU_VERIFICATION_TOKEN   event Verification Token (compared after decrypt)
 # PILOT_FEISHU_BOT_OPEN_ID          bot open_id for group @ filter (var or secret; ou_...)
-# RELAY_BINDING_SECRETS_KEY         one master key (base64 of 32 bytes) for binding_secret_ciphertext
-#                                   Put at cutover. Do not put the value here. Not one secret per bot.
-# Do not put Encrypt Key, Verification Token, or App Secret in [vars] or git.
+# Extra bindings store connection secrets in D1 binding_settings plaintext columns.
+# Do not add a Worker secret per bot. Do not put secret values in [vars] or git.
 # Ingress stays fail-closed until encrypt key, verification token, a real cli_ app id,
 # and bot open_id are all present. live_feishu_verified is never set true by this worker.
 
