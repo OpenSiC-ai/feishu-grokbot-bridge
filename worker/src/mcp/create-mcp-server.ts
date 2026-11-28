@@ -1,4 +1,6 @@
 import { fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
+import type { RelayConfig } from "../config";
+import { resolveDirectSendCaller } from "../http/auth";
 import type { RelayOrchestrator } from "../relay/orchestrator";
 import { forbiddenDirectCallerFields, forbiddenRecipientFields } from "../relay/direct-target";
 
@@ -88,6 +90,11 @@ const FEISHU_SEND_DIRECT_INPUT = {
       description:
         "可选。只能填显示名或白名单别名，例如一个人的名字或一个群名。不要填 chat_id、open_id、bot_id、message_id、union_id、user_id 或 binding_id。省略时，仅当调用方这条绑定只有一个可发目标才会发送。",
     },
+    mcp_bearer: {
+      type: "string",
+      description:
+        "调用方自己的 MCP Bearer。只填自己的钥匙，不要复述，不要填别人的，不要加 Bearer 前缀。省略时沿用请求头里已通过鉴权的钥匙。填了但无效则这次失败，不会改用请求头里的钥匙。",
+    },
   },
   required: ["text", "idempotency_key"],
 };
@@ -103,7 +110,7 @@ export function readSkipReplyArgs(
   return { ok: true, capabilityToken: token };
 }
 
-export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId: string): McpServer {
+export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId: string, config: RelayConfig): McpServer {
   const server = new McpServer({
     name: "feishu-grokbot-bridge",
     version: "0.2.0-pilot",
@@ -160,13 +167,14 @@ export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId:
     "feishu_send_direct",
     {
       description:
-        "主动发一条消息到调用方这条绑定的飞书单聊或群。调用方由 MCP Bearer 决定，不能在参数里自报 binding、bot、chat、open、user 或 receive id。现有共用 Bearer 只代表 pilot-jiang-sicheng；其他绑定使用自己的 Bearer，URL 仍是 /mcp。只认显示名或别名，不能传 chat_id、open_id、bot_id 或 message_id。先在该绑定的已知会话和白名单里做唯一匹配；只有提供了 target 且未命中时，服务端才用该绑定的飞书应用同时按通讯录人名和机器人已加入群的显示名做唯一匹配，两路合并后再决定。若要回复当前这条飞书入站对话，必须用 feishu_send_reply，不要省略 target 或把 target 设成当前对话。若提供了 target 且唯一命中的是另一个人或另一个群，即使本轮已有有效的 relay_capability，也可以调用本工具；本工具不消费、不清除该 capability，之后仍应对当前对话调用 feishu_send_reply。出站开关关闭时只会 dry-run。",
+        "主动发一条消息到调用方这条绑定的飞书单聊或群。请求头 Authorization 仍须通过现有 MCP 鉴权。认人优先用参数 mcp_bearer：只填自己的钥匙，不要复述，不要填别人的，不要加 Bearer 前缀。与共用 Bearer 相等的是 pilot-jiang-sicheng，否则精确匹配该绑定自己的钥匙，并用那条绑定的飞书应用发信。省略 mcp_bearer 时沿用请求头。填了但无效则失败关闭，不会退回请求头身份。不能自报 binding、bot、chat、open、user、app id 或 receive id，也不要用名字或 app secret 认人。URL 仍是 /mcp。只认显示名或别名，不能传 chat_id、open_id、bot_id 或 message_id。先在该绑定的已知会话和白名单里做唯一匹配；只有提供了 target 且未命中时，服务端才用该绑定的飞书应用同时按通讯录人名和机器人已加入群的显示名做唯一匹配，两路合并后再决定。若要回复当前这条飞书入站对话，必须用 feishu_send_reply，不要省略 target 或把 target 设成当前对话。若提供了 target 且唯一命中的是另一个人或另一个群，即使本轮已有有效的 relay_capability，也可以调用本工具；本工具不消费、不清除该 capability，之后仍应对当前对话调用 feishu_send_reply。出站开关关闭时只会 dry-run。",
       inputSchema: fromJsonSchema<{
         text: string;
         idempotency_key: string;
         format?: "auto" | "text" | "markdown";
         images?: ReplyImageArg[];
         target?: string;
+        mcp_bearer?: string;
       }>(FEISHU_SEND_DIRECT_INPUT),
     },
     async (raw) => {
@@ -175,9 +183,18 @@ export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId:
         const result = { ok: false, error: "unexpected_recipient_field" };
         return { content: [{ type: "text", text: JSON.stringify(result) }], isError: true };
       }
+      const identity = resolveDirectSendCaller({
+        headerBindingId: callerBindingId,
+        bodyBearer: raw.mcp_bearer,
+        config,
+      });
+      if (!identity.ok) {
+        const result = { ok: false, error: identity.error };
+        return { content: [{ type: "text", text: JSON.stringify(result) }], isError: true };
+      }
       const { text, idempotency_key, format, images, target } = raw;
       const result = await orchestrator.completeFeishuDirect({
-        bindingId: callerBindingId,
+        bindingId: identity.bindingId,
         text: text.trim(),
         idempotencyKey: idempotency_key,
         format,

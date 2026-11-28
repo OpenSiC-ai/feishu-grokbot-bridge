@@ -153,7 +153,7 @@ export default {
         return jsonResponse({ error: "unauthorized" }, 401);
       }
       const orchestrator = createOrchestrator(env, ctx, config);
-      const handler = createMcpHandler(() => buildMcpServer(orchestrator, caller.bindingId), {
+      const handler = createMcpHandler(() => buildMcpServer(orchestrator, caller.bindingId, config), {
         route: "/mcp",
         legacy: "stateless",
       });

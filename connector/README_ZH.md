@@ -24,7 +24,7 @@
 
 两条 Bearer 不是同一个值，方向也相反。
 
-1. `RELAY_MCP_HTTP_BEARER`：Grok 调用本 Worker。既有 Bot 的 MCP 连接 URL 填 `https://<你的域名>/mcp`，Bearer 填某一串。Worker Secret `RELAY_MCP_HTTP_BEARER` 必须是同一串。Worker 用它核对 `Authorization: Bearer`。这条共用 Bearer 只代表蒋思橙 `pilot-jiang-sicheng`。第二条及以后的绑定仍把 MCP URL 填成同一个 `/mcp`，Bearer 用该绑定在 `binding_settings.mcp_http_bearer` 里的值，不要为它再执行 `wrangler secret put`。见 `docs/BINDING_SECRETS_ZH.md`。
+1. `RELAY_MCP_HTTP_BEARER`：Grok 调用本 Worker。既有 Bot 的 MCP 连接 URL 填 `https://<你的域名>/mcp`，Bearer 填某一串。Worker Secret `RELAY_MCP_HTTP_BEARER` 必须是同一串。Worker 用它核对 `Authorization: Bearer`。这条共用 Bearer 只代表蒋思橙 `pilot-jiang-sicheng`。第二条及以后的绑定仍把 MCP URL 填成同一个 `/mcp`，Bearer 用该绑定在 `binding_settings.mcp_http_bearer` 里的值，不要为它再执行 `wrangler secret put`。见 `docs/BINDING_SECRETS_ZH.md`。自定义连接器是账号共用的，请求头里的 Bearer 可能不是当前 Bot 的钥匙。主动发信 `feishu_send_direct` 还要在参数 `mcp_bearer` 里带上这个 Bot 自己的 MCP Bearer，只填自己的钥匙，不要复述，不要填别人的。钥匙只保存在对应 Bot 自己的记忆或私聊里，不要写进本仓库。
 2. webhook Bearer：本 Worker 调用既有例程。例程给你的 webhook URL 放进该 binding 的 `secret_env.grok_webhook_url` 所写的名字。例程要求的 Bearer 放进 `secret_env.grok_webhook_bearer` 所写的名字。派发时 Worker 发送 `Authorization: Bearer <这个 Secret>`。它和 MCP Bearer 分开配。
 
 ## 从零配置
