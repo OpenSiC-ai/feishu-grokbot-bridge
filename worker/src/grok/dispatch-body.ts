@@ -9,6 +9,9 @@ import type { ChatKind, GrokWebhookDispatchBody } from "../types";
 export const PRIOR_TURNS_MAX_COUNT = 12;
 export const PRIOR_TURNS_MAX_CHARS = 6_000;
 export const PRIOR_SUMMARY_MAX_CHARS = 400;
+/** Fixed dispatch hint. Not copied into message.text, and not a protocol guarantee. */
+export const SKIP_IF_NO_REPLY =
+  "若本轮不在飞书回答，必须调用 feishu_skip_reply，只传 relay_capability，不要只保持沉默。";
 const SNIPPET_CHARS = 48;
 
 export function boundDispatchHistory(turns: string[]): {
@@ -87,6 +90,7 @@ export function buildGrokDispatchBody(args: {
     correlation_id: args.correlationId,
     relay_version: "0.1",
     event: "feishu.message",
+    skip_if_no_reply: SKIP_IF_NO_REPLY,
     binding_id: args.bindingId,
     grok_bot_id: args.grokBotId,
     feishu: {

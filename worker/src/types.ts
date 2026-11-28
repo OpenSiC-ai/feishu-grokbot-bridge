@@ -51,6 +51,12 @@ export type GrokWebhookDispatchBody = {
   correlation_id: string;
   relay_version: "0.1";
   event: "feishu.message";
+  /**
+   * Fixed hint after the gate fields and before message.
+   * Asks the routine to call feishu_skip_reply instead of staying silent.
+   * Dispatch prompt only; it does not clear the thinking reaction by itself.
+   */
+  skip_if_no_reply: string;
   binding_id: string;
   grok_bot_id?: string;
   feishu: {

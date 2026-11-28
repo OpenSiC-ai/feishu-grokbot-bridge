@@ -16,6 +16,14 @@ Aaron 在 2026-11-22 23:53 把当前阶段收成这一句：在飞书里跟机�
 
 是否发真实请求只看四个开关，不再用截止时间关窗。本文件不代替现网开关实况。本代理没有改生产，也没有发消息。
 
+## 不回答时的派发提示（尚未部署）
+
+Grok Bot 例程在平台上没有结束回调。用户说「不要给任何回应」时，例程可能完全不调用工具。Worker 只有在收到 `feishu_skip_reply` 之后才会摘掉「思考中」；否则仍要等到现有的 5 分钟超时句。
+
+派发 JSON 在 `relay_capability`、`correlation_id` 之后（紧跟 `relay_version` 和 `event`）、`message` 之前增加固定字段 `skip_if_no_reply`。全文是：「若本轮不在飞书回答，必须调用 feishu_skip_reply，只传 relay_capability，不要只保持沉默。」`relay_capability` 和 `correlation_id` 仍在 JSON 最前，并仍排在 `prior_turns` 之前。这句不写入 `message.text`，以免改掉用户原话或历史轮次。
+
+这只是提高例程遵从率的派发提示，不能从协议上保证即时摘掉表情。`feishu_send_reply` / `feishu_skip_reply` 的入参、`claimSilence`、D1 schema 和 5 分钟超时都没有改。本改动不部署。
+
 ## 例程和原生 Grok 对话差在哪里
 
 官方说明见 [Skills and routines](https://docs.x.ai/grok-bot/skills-routines-and-automations) 和 [Create and manage Bots](https://docs.x.ai/grok-bot/bots)。
@@ -49,7 +57,7 @@ Webhook 把 POST 正文和这条例程的 Instruction 交给拥有该例程的 B
 
 不要传 chat_id、open_id、bot_id、message_id、union_id、user_id 或 receive_id。回复会回到发出这条消息的那次飞书单聊或群 @。不要先在 Grok 对话里请操作员批准，也不要只在 Grok 里回答而不调用工具。
 
-如果你决定这一轮不在飞书里回答：调用 feishu_skip_reply，只传 relay_capability。不要发消息。这只会摘掉「思考中」。
+如果你决定这一轮不在飞书里回答：调用 feishu_skip_reply，只传 relay_capability。不要发消息。这只会摘掉「思考中」。JSON 里、message 之前的 skip_if_no_reply 是同一要求：不要只保持沉默。只看这句提示并不会摘掉表情，必须真正调用工具。
 
 message.text 为空时不要调用工具。工具返回失败，或结果不明时，不要再调用一次。同一 relay_capability 成功过一次就停止。
 ```
