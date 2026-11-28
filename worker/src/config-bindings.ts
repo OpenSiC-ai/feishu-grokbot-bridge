@@ -1,4 +1,5 @@
 import type { BindingConfig } from "./config";
+import { BINDING_SECRETS_MASTER_ENV } from "./env";
 import { CHAT_ID_RE, OPEN_ID_RE, looksLikeRecipientId, normalizeTargetName, type DirectAllowTarget } from "./relay/direct-target";
 
 const BINDING_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -172,7 +173,7 @@ function allowedDomain(domain: unknown): domain is string {
 }
 
 function lookup(env: Record<string, string | undefined>, name: string | undefined): string | undefined {
-  if (!name) return undefined;
+  if (!name || name === BINDING_SECRETS_MASTER_ENV) return undefined;
   const value = env[name];
   if (value === undefined) return undefined;
   const trimmed = value.trim();

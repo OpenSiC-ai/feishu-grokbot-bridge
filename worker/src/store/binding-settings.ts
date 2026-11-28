@@ -1,10 +1,17 @@
 import { parseBindingsDocument } from "../config-bindings";
 import type { BindingConfig } from "../config";
+import { BINDING_SECRETS_MASTER_ENV } from "../env";
 import { safeJsonForLog } from "../lib/redact";
+import {
+  openBindingSecrets,
+  sealBindingSecrets,
+  type BindingConnectionSecrets,
+} from "./binding-secrets";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OFFICIAL_DOMAINS = new Set(["https://open.feishu.cn", "https://open.larksuite.com"]);
-const MAX_STORED_BINDINGS = 20;
+/** Enough for hundreds or a couple of thousand stored bindings. JSON documents stay smaller. */
+const MAX_STORED_BINDINGS = 2000;
 
 const SECRET_VALUE_KEYS = [
   "app_secret",
@@ -182,6 +189,47 @@ export function appendStoredBindings(base: BindingConfig[], stored: BindingConfi
   return next;
 }
 
+const loggedSecretFailures = new Set<string>();
+
+/**
+ * Append one settings row and its ciphertext. The settings row has no secret values.
+ * A failed ciphertext write removes the settings row just inserted.
+ */
+export async function insertSealedBinding(
+  db: D1Database,
+  input: unknown,
+  secrets: BindingConnectionSecrets,
+  masterKey: string,
+  nowMs: number
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const parsed = parseBindingSetting(input);
+  if (!parsed.ok) return parsed;
+  const setting = parsed.setting;
+  const sealed = await sealBindingSecrets(masterKey, setting.bindingId, secrets);
+  if (!sealed.ok) return sealed;
+  const inserted = await insertBindingSetting(db, input, nowMs);
+  if (!inserted.ok) return inserted;
+  try {
+    await db
+      .prepare(
+        `INSERT INTO binding_secret_ciphertext (binding_id, ciphertext, created_at_ms, updated_at_ms)
+         VALUES (?,?,?,?)`
+      )
+      .bind(setting.bindingId, sealed.ciphertext, nowMs, nowMs)
+      .run();
+    return { ok: true };
+  } catch (error) {
+    await db
+      .prepare(`DELETE FROM binding_settings WHERE binding_id = ? AND created_at_ms = ?`)
+      .bind(setting.bindingId, nowMs)
+      .run()
+      .catch(() => undefined);
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.toLowerCase().includes("unique")) return { ok: false, error: "binding_secrets_conflict" };
+    return { ok: false, error: "binding_secrets_invalid" };
+  }
+}
+
 export async function insertBindingSetting(
   db: D1Database,
   input: unknown,
@@ -247,6 +295,9 @@ export async function readStoredBindings(
     console.log(safeJsonForLog({ msg: "binding_settings", action: "rejected", detail: "too_many" }));
     return [];
   }
+  const ciphertext = await readCiphertextByBinding(db);
+  const lookupEnv = envWithoutMasterKey(env);
+  const masterKey = env[BINDING_SECRETS_MASTER_ENV];
   const stored: StoredBindingSetting[] = [];
   for (const item of results) {
     const setting = parseBindingSetting(withoutNulls(item));
@@ -254,7 +305,16 @@ export async function readStoredBindings(
       console.log(safeJsonForLog({ msg: "binding_settings", action: "row_rejected" }));
       continue;
     }
-    const binding = bindingFromSetting(setting.setting, env);
+    const sealed = ciphertext?.get(setting.setting.bindingId);
+    if (ciphertext && sealed) {
+      const opened = await openSealed(setting.setting.bindingId, sealed, masterKey);
+      const binding = opened
+        ? bindingFromDecrypted(setting.setting, opened)
+        : bindingWithoutSecrets(setting.setting);
+      stored.push({ binding, groupResponse: setting.setting.groupResponse });
+      continue;
+    }
+    const binding = bindingFromSetting(setting.setting, lookupEnv);
     if (!binding) {
       console.log(safeJsonForLog({ msg: "binding_settings", action: "row_rejected" }));
       continue;
@@ -262,6 +322,91 @@ export async function readStoredBindings(
     stored.push({ binding, groupResponse: setting.setting.groupResponse });
   }
   return stored;
+}
+
+/**
+ * Ciphertext wins over *_env. A missing or unreadable ciphertext table leaves
+ * the map empty or undefined so callers keep the env-secret fallback.
+ * undefined means the read failed for a reason other than a missing table.
+ */
+async function readCiphertextByBinding(db: D1Database): Promise<Map<string, string> | undefined> {
+  try {
+    const query = await db
+      .prepare(`SELECT binding_id, ciphertext FROM binding_secret_ciphertext ORDER BY binding_id ASC`)
+      .all();
+    const results = query.results ?? [];
+    if (results.length > MAX_STORED_BINDINGS) {
+      console.log(safeJsonForLog({ msg: "binding_secrets", action: "rejected", detail: "too_many" }));
+      return undefined;
+    }
+    const map = new Map<string, string>();
+    for (const item of results) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as { binding_id?: unknown; ciphertext?: unknown };
+      if (typeof row.binding_id !== "string" || typeof row.ciphertext !== "string") continue;
+      const token = row.ciphertext.trim();
+      if (token) map.set(row.binding_id, token);
+    }
+    return map;
+  } catch (error) {
+    if (missingTable(error)) return new Map();
+    console.log(safeJsonForLog({ msg: "binding_secrets", action: "read_failed" }));
+    return undefined;
+  }
+}
+
+async function openSealed(
+  bindingId: string,
+  ciphertext: string,
+  masterKey: string | undefined
+): Promise<BindingConnectionSecrets | undefined> {
+  if (!masterKey?.trim()) {
+    logSecretFailure("master_key_missing", bindingId);
+    return undefined;
+  }
+  const opened = await openBindingSecrets(masterKey, bindingId, ciphertext);
+  if (!opened.ok) {
+    logSecretFailure(opened.error === "master_key_invalid" ? "master_key_invalid" : "decrypt_failed", bindingId);
+    return undefined;
+  }
+  return opened.secrets;
+}
+
+function logSecretFailure(action: string, bindingId: string): void {
+  const key = `${action}:${bindingId}`;
+  if (loggedSecretFailures.has(key)) return;
+  loggedSecretFailures.add(key);
+  console.log(safeJsonForLog({ msg: "binding_secrets", action, binding_id: bindingId }));
+}
+
+function bindingFromDecrypted(setting: BindingSettingWrite, secrets: BindingConnectionSecrets): BindingConfig {
+  return {
+    ...bindingWithoutSecrets(setting),
+    grokWebhookUrl: secrets.grokWebhookUrl,
+    grokWebhookBearer: secrets.grokWebhookBearer,
+    feishuAppSecret: secrets.appSecret,
+    encryptKey: secrets.encryptKey,
+    verificationToken: secrets.verificationToken,
+  };
+}
+
+function bindingWithoutSecrets(setting: BindingSettingWrite): BindingConfig {
+  return {
+    bindingId: setting.bindingId,
+    grokBotId: setting.grokBotId,
+    feishuAppId: setting.feishuAppId,
+    feishuDomain: setting.feishuDomain,
+    botOpenId: setting.botOpenId,
+    directAllowlist: [],
+    ingressSecretsIsolated: true,
+  };
+}
+
+function envWithoutMasterKey(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  if (!(BINDING_SECRETS_MASTER_ENV in env)) return env;
+  const copy = { ...env };
+  delete copy[BINDING_SECRETS_MASTER_ENV];
+  return copy;
 }
 
 function withoutNulls(item: unknown): Record<string, unknown> {

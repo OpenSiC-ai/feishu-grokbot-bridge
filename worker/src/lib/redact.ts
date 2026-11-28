@@ -18,6 +18,8 @@ const SENSITIVE_KEY_NAMES = [
   "webhook_bearer",
   "secret",
   "token",
+  "ciphertext",
+  "binding_secrets_key",
 ];
 
 function normalizeKey(key: string): string {

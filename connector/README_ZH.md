@@ -11,7 +11,7 @@
 
 ## 名字和值分别放哪里
 
-连接器 JSON 里不写任何 Secret 值。下面的名字是要创建的 Worker Secret 名。值只在你自己的终端里用 `npx wrangler secret put <名字>` 按提示输入。不要把值写进命令参数、shell 历史、连接器文件、`RELAY_BINDINGS_JSON` 或日志。本包的示例不提供这些值。
+连接器 JSON 里不写任何 Secret 值。下面的名字是少量显式 `RELAY_BINDINGS_JSON` 要用的 Worker Secret 名。值只在你自己的终端里用 `npx wrangler secret put <名字>` 按提示输入。不要把值写进命令参数、shell 历史、连接器文件、`RELAY_BINDINGS_JSON` 或日志。本包的示例不提供这些值。中继要挂成百上千条绑定时，不要为每条绑定执行 `wrangler secret put`：连接密钥封成密文进 D1，Worker 只加一把 `RELAY_BINDING_SECRETS_KEY`，见仓库 `docs/BINDING_SECRETS_ZH.md`。
 
 | 配置 | 连接器 JSON | 值录入 |
 | --- | --- | --- |
