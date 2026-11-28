@@ -2,6 +2,7 @@ import { parseBindingsDocument } from "./config-bindings";
 import type { Env } from "./env";
 import { parseLiveUntil } from "./lib/live-window";
 import type { DirectAllowTarget } from "./relay/direct-target";
+import { appendStoredBindings, readStoredBindings } from "./store/binding-settings";
 
 const boolFromEnv = (v: string | undefined, defaultValue: boolean): boolean => {
   if (v === undefined || v === "") return defaultValue;
@@ -24,6 +25,11 @@ export type BindingConfig = {
   botOpenId?: string;
   /** Server-side aliases only. IDs come from env names in the bindings document, never from MCP. */
   directAllowlist?: DirectAllowTarget[];
+  /**
+   * Set for a row loaded from binding_settings.
+   * Missing ingress secrets do not fall back to worker-level PILOT_* values.
+   */
+  ingressSecretsIsolated?: boolean;
 };
 
 export type RelayConfig = {
@@ -75,7 +81,7 @@ export function loadWorkerConfig(env: Env): RelayConfig {
 
 function bindingsFromEnv(env: Env, bindingId: string): BindingConfig[] {
   if (env.RELAY_BINDINGS_JSON !== undefined && env.RELAY_BINDINGS_JSON.trim() !== "") {
-    const parsed = parseBindingsDocument(env.RELAY_BINDINGS_JSON, env as unknown as Record<string, string | undefined>);
+    const parsed = parseBindingsDocument(env.RELAY_BINDINGS_JSON, stringEnv(env));
     return parsed.ok ? parsed.bindings : [];
   }
   return [
@@ -90,4 +96,32 @@ function bindingsFromEnv(env: Env, bindingId: string): BindingConfig[] {
       directAllowlist: [],
     },
   ];
+}
+
+/**
+ * Env bindings, then any D1 binding_settings rows whose id and app id are new.
+ * A missing or empty table leaves the env list unchanged. Invalid RELAY_BINDINGS_JSON
+ * stays fail-closed and does not revive rows from the table.
+ */
+export async function loadRelayConfig(env: Env): Promise<RelayConfig> {
+  const base = loadWorkerConfig(env);
+  const jsonPresent = Boolean(env.RELAY_BINDINGS_JSON?.trim());
+  if (jsonPresent && base.bindings.length === 0) return base;
+  if (!env.RELAY_DB) return base;
+  const stored = await readStoredBindings(env.RELAY_DB, stringEnv(env));
+  if (stored.length === 0) return base;
+  const bindings = appendStoredBindings(
+    base.bindings,
+    stored.map((item) => item.binding)
+  );
+  if (bindings.length === base.bindings.length) return base;
+  return { ...base, bindings };
+}
+
+function stringEnv(env: Env): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value === "string") out[key] = value;
+  }
+  return out;
 }

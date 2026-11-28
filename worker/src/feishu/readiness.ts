@@ -25,17 +25,40 @@ function appIdReady(appId: string | undefined): boolean {
   return Boolean(appId && appId !== FEISHU_PLACEHOLDER_APP_ID && APP_ID_RE.test(appId));
 }
 
+export function bindingIngressSecrets(
+  config: RelayConfig,
+  binding: BindingConfig | undefined
+): { encryptKey?: string; verificationToken?: string; botOpenId?: string; isolated: boolean } {
+  if (binding?.ingressSecretsIsolated) {
+    return {
+      isolated: true,
+      encryptKey: binding.encryptKey,
+      verificationToken: binding.verificationToken,
+      botOpenId: binding.botOpenId,
+    };
+  }
+  return {
+    isolated: false,
+    encryptKey: binding?.encryptKey ?? config.feishuEncryptKey,
+    verificationToken: binding?.verificationToken ?? config.feishuVerificationToken,
+    botOpenId: binding?.botOpenId ?? config.feishuBotOpenId,
+  };
+}
+
 export function describeFeishuIngress(config: RelayConfig, binding?: BindingConfig): FeishuIngressReadiness {
   const target = binding ?? config.bindings[0];
+  const secrets = bindingIngressSecrets(config, target);
   const blockers: string[] = [];
-  const encryptKey = target?.encryptKey ?? config.feishuEncryptKey;
-  const verificationToken = target?.verificationToken ?? config.feishuVerificationToken;
-  const botOpenId = target?.botOpenId ?? config.feishuBotOpenId;
-  if (!usableSecret(encryptKey)) blockers.push("PILOT_FEISHU_ENCRYPT_KEY");
-  if (!usableSecret(verificationToken)) blockers.push("PILOT_FEISHU_VERIFICATION_TOKEN");
-  if (!appIdReady(target?.feishuAppId)) blockers.push("PILOT_FEISHU_APP_ID");
+  const encryptKey = secrets.encryptKey;
+  const verificationToken = secrets.verificationToken;
+  const botOpenId = secrets.botOpenId;
+  if (!usableSecret(encryptKey)) blockers.push(secrets.isolated ? "binding_encrypt_key" : "PILOT_FEISHU_ENCRYPT_KEY");
+  if (!usableSecret(verificationToken)) {
+    blockers.push(secrets.isolated ? "binding_verification_token" : "PILOT_FEISHU_VERIFICATION_TOKEN");
+  }
+  if (!appIdReady(target?.feishuAppId)) blockers.push(secrets.isolated ? "binding_feishu_app_id" : "PILOT_FEISHU_APP_ID");
   if (!botOpenId || !BOT_OPEN_ID_RE.test(botOpenId)) {
-    blockers.push("PILOT_FEISHU_BOT_OPEN_ID");
+    blockers.push(secrets.isolated ? "binding_bot_open_id" : "PILOT_FEISHU_BOT_OPEN_ID");
   }
 
   if (blockers.length > 0) {

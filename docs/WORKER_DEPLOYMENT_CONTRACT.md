@@ -16,7 +16,7 @@
 
 | Binding | `RELAY_DB` |
 | Database name | `feishu-grokbot-relay-pilot` |
-| Migrations | `worker/migrations/` → `wrangler d1 migrations apply RELAY_DB --local` (dev) / `--remote` (pilot) |
+| Migrations | `worker/migrations/` → `wrangler d1 migrations apply RELAY_DB --local` (dev) / `--remote` (pilot). `0006_binding_settings.sql` is in the repo and was **not** applied to production by this change |
 
 After create:
 
@@ -62,7 +62,7 @@ wrangler d1 migrations apply RELAY_DB --remote
 | POST | `/mcp` | Bearer | Stateless `createMcpHandler` (SDK v2, `agents@0.34.0`) |
 | POST | `/pilot/synthetic-ingress` | Bearer | Only if `ENABLE_PILOT_SYNTHETIC_INGRESS=true`; scoped ids; **no URLs in body** |
 | GET | `/pilot/receipt/status` | Bearer | `?correlation_id=` only; `?capability=` is 400; capability redacted in JSON |
-| POST | `/feishu/<binding>/events` | Feishu signature | WebCrypto URL check, decrypt, token/app_id check, group @ filter, `message_id` dedup. **503** `feishu_ingress_fail_closed` when required settings are missing. Response never includes `relay_capability` |
+| POST | `/feishu/<binding>/events` | Feishu signature | WebCrypto URL check, decrypt, token/app_id check, group @ filter, `message_id` dedup. **503** `feishu_ingress_fail_closed` when required settings are missing. A binding loaded from `binding_settings` uses only its own secret names and does not borrow `PILOT_*` ingress secrets. Response never includes `relay_capability` |
 
 ## MCP tool
 
@@ -79,6 +79,8 @@ Inbound group @ dispatch may include ephemeral `message.group_recent` and `messa
 2. MCP connection URL: `https://<worker-host>/mcp` with `Authorization: Bearer <RELAY_MCP_HTTP_BEARER>`.
 
 ## Deploy sequence (ops)
+
+This repository does not run the block below. `0006_binding_settings.sql` is not applied to production by the change that added it; apply pending migrations only when cutting that version over. An empty `binding_settings` table does not change the pilot binding. Do not use the `wrangler deploy` line while observability must stay unchanged; use the inherit path in the next section.
 
 ```bash
 cd worker
@@ -102,13 +104,55 @@ Production plaintext vars and secrets are already set. `wrangler deploy` **delet
 
 Wrangler 4.166, on the versions deploy path, always PATCHes `/script-settings` with `observability: config.observability ?? { enabled: false }`. Omitting `[observability]` still writes `{enabled:false}`. Setting `enabled = true` would turn logs on. Neither matches the current production value `observability=null` (`logpush=false`). Do not use `wrangler deploy` for this pilot while logs must stay unchanged. `worker/wrangler.pilot-deploy.toml` has no observability block for that reason; it is not a safe deploy command by itself.
 
-The path that does not send observability or logpush is `connector/deploy-worker.sh`. `pilot-update` GETs script settings and inherits every returned binding by name, including names that are not in the original pilot list. It does not invent a binding that the settings response omitted. Optional plain text is only `RELAY_LIVE_UNTIL_MS` and `RELAY_BINDINGS_JSON`. `RELAY_LIVE_UNTIL_MS` is leftover compatibility text; the Worker no longer gates on it. `init` is separate and writes the safe defaults for a new worker without secret values. The script does not PATCH `/script-settings` and is not `wrangler deploy`. `worker/scripts/deploy-inherit-no-log-change.sh` only execs that script. Current dry-run module SHA-256 is `7e3a58859de2c5750a8712cf8b4650de0c46201729f399f3c954a5ffef827465` (990585 bytes). This repository does not run the upload.
+The path that does not send observability or logpush is `connector/deploy-worker.sh`. `pilot-update` GETs script settings and inherits every returned binding by name, including names that are not in the original pilot list. It does not invent a binding that the settings response omitted. This change does not add or remove a Worker binding name; a second Feishu pairing's secrets are new names the operator puts, and the next inherit upload keeps every name already returned. Optional plain text is only `RELAY_LIVE_UNTIL_MS` and `RELAY_BINDINGS_JSON`. `RELAY_LIVE_UNTIL_MS` is leftover compatibility text; the Worker no longer gates on it. `init` is separate and writes the safe defaults for a new worker without secret values. The script does not PATCH `/script-settings` and is not `wrangler deploy`. `worker/scripts/deploy-inherit-no-log-change.sh` only execs that script. The previously recorded dry-run module SHA-256 `7e3a58859de2c5750a8712cf8b4650de0c46201729f399f3c954a5ffef827465` (990585 bytes) is from before binding settings and is not the hash of this version. This repository does not run the upload and does not recompute that hash here.
 
 Do not deploy `wrangler.toml` as-is: its `database_id` is still `REPLACE_WITH_D1_UUID`, its `[vars]` would overwrite the live app id and the four safety flags, and it sets `[observability] enabled = true`.
+
+## Binding settings (this version)
+
+D1 table `binding_settings` (`worker/migrations/0006_binding_settings.sql`) stores one row per binding: binding id, Grok bot id, Feishu app id, Feishu domain, bot open id, and the **names** of the Worker secrets (`app_secret_env`, `encrypt_key_env`, `verification_token_env`, `grok_webhook_url_env`, `grok_webhook_bearer_env`). It does not store secret values. `group_response` is `mention` or `all` and is reserved; ingress still drops an unmentioned group message. There is no user account and no settings UI.
+
+Load order:
+
+1. `RELAY_BINDINGS_JSON`, when set and valid, still replaces the single `PILOT_*` binding. Invalid JSON still yields no bindings and does not read the table.
+2. Otherwise the single `PILOT_*` binding is unchanged.
+3. Rows in `binding_settings` are appended when their binding id and Feishu app id are not already present. They do not override the pilot or a JSON binding. A stored binding that lacks its own ingress secrets is fail-closed and does not use `PILOT_FEISHU_ENCRYPT_KEY`, `PILOT_FEISHU_VERIFICATION_TOKEN`, or `PILOT_FEISHU_BOT_OPEN_ID`.
+4. A missing table, an empty table, or a failed read leaves the list from steps 1–2. Sessions, dispatch, and outbound stay keyed by that binding.
+
+This change did **not** apply `0006_binding_settings.sql` to production. Do not apply it until the operator is cutting this version over. Applying the migration, or leaving the new table empty, does not change the four send switches, observability, logpush, or cron. An empty table does not change the live pilot binding.
+
+Operator steps for a second binding, after that migration is applied and the new secret names exist. Do not put secret values in SQL, shell history, or this repo. Replace the placeholders; they are not a real app.
+
+```sql
+INSERT INTO binding_settings (
+  binding_id, grok_bot_id, feishu_app_id, feishu_domain, bot_open_id,
+  app_secret_env, encrypt_key_env, verification_token_env,
+  grok_webhook_url_env, grok_webhook_bearer_env,
+  group_response, created_at_ms, updated_at_ms
+) VALUES (
+  'example-second-binding',
+  '22222222-2222-4222-8222-222222222222',
+  'cli_exampleappid',
+  'https://open.feishu.cn',
+  'ou_examplebotopenid',
+  'SECOND_FEISHU_APP_SECRET',
+  'SECOND_FEISHU_ENCRYPT_KEY',
+  'SECOND_FEISHU_VERIFICATION_TOKEN',
+  'SECOND_GROK_WEBHOOK_URL',
+  'SECOND_GROK_WEBHOOK_BEARER',
+  'mention',
+  0,
+  0
+);
+```
+
+Create those five secrets with `wrangler secret put <NAME>` and type the value at the prompt. Point that Feishu app's event URL at `https://<worker-host>/feishu/example-second-binding/events`. Leave the existing `PILOT_*` secrets and the four send switches as they are. `group_response` may be `mention` or `all`; this version does not filter on it.
 
 ## Out of scope (pilot)
 
 - Deploying this tree or pointing a real Feishu app at the route (see `docs/PRE_APP_CHECKLIST_ZH.md`)
 - Turning on live Feishu send (`RELAY_FEISHU_EGRESS_LIVE` stays false until a separate acceptance window)
 - Multi-tenant / production SLA
-- Cross-Bot MCP identity isolation
+- Cross-Bot MCP identity isolation (MCP bearer still does not prove which Grok Bot called; reply routing stays on `relay_capability`)
+- Owner identity, from-owner privilege checks, and a group-response filter (`all` vs mention-or-reply)
+- Settings UI, registration UI, or a user-account layer

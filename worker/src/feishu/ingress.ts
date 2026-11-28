@@ -4,7 +4,7 @@ import { safeJsonForLog } from "../lib/redact";
 import type { RelayOrchestrator } from "../relay/orchestrator";
 import { FeishuCryptoError, decryptFeishuEncrypt, feishuSignatureHex, timingSafeEqualString } from "./crypto";
 import { parseImMessageReceiveV1 } from "./message-parse";
-import { describeFeishuIngress } from "./readiness";
+import { bindingIngressSecrets, describeFeishuIngress } from "./readiness";
 
 const BINDING_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const CHALLENGE_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -104,9 +104,11 @@ export async function handleFeishuEventsRequest(args: FeishuIngressArgs): Promis
     return jsonResponse({ error: "unsupported_media_type" }, 415);
   }
 
-  const encryptKey = binding.encryptKey ?? args.config.feishuEncryptKey!;
-  const verificationToken = binding.verificationToken ?? args.config.feishuVerificationToken!;
-  const botOpenId = binding.botOpenId ?? args.config.feishuBotOpenId!;
+  const secrets = bindingIngressSecrets(args.config, binding);
+  if (!secrets.encryptKey || !secrets.verificationToken || !secrets.botOpenId) return failClosed(args.config, binding);
+  const encryptKey = secrets.encryptKey;
+  const verificationToken = secrets.verificationToken;
+  const botOpenId = secrets.botOpenId;
   const nowMs = args.nowMs ?? Date.now();
 
   let rawBody: string;

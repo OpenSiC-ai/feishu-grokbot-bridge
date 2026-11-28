@@ -1,5 +1,5 @@
 import { createMcpHandler } from "agents/mcp/server";
-import { loadWorkerConfig } from "./config";
+import { loadRelayConfig, type RelayConfig } from "./config";
 import type { Env } from "./env";
 import { handleFeishuEventsRequest } from "./feishu/ingress";
 import { describeFeishuIngress } from "./feishu/readiness";
@@ -17,12 +17,11 @@ import {
 import { RelayOrchestrator } from "./relay/orchestrator";
 import { D1RelayStore } from "./store/d1-store";
 
-function scheduleTimeoutSweep(env: Env, ctx: ExecutionContext): void {
-  ctx.waitUntil(createOrchestrator(env, ctx).sweepTimeoutNotices());
+function scheduleTimeoutSweep(env: Env, ctx: ExecutionContext, config: RelayConfig): void {
+  ctx.waitUntil(createOrchestrator(env, ctx, config).sweepTimeoutNotices());
 }
 
-function createOrchestrator(env: Env, ctx: ExecutionContext): RelayOrchestrator {
-  const config = loadWorkerConfig(env);
+function createOrchestrator(env: Env, ctx: ExecutionContext, config: RelayConfig): RelayOrchestrator {
   const store = new D1RelayStore(env.RELAY_DB);
   return new RelayOrchestrator({
     config,
@@ -33,9 +32,9 @@ function createOrchestrator(env: Env, ctx: ExecutionContext): RelayOrchestrator 
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    scheduleTimeoutSweep(env, ctx);
+    const config = await loadRelayConfig(env);
+    scheduleTimeoutSweep(env, ctx, config);
     const url = new URL(request.url);
-    const config = loadWorkerConfig(env);
 
     if (url.pathname === "/healthz" && request.method === "GET") {
       return jsonResponse({
@@ -57,7 +56,7 @@ export default {
         request,
         bindingIdFromPath: feishuEvents[1] ?? "",
         config,
-        createOrchestrator: () => createOrchestrator(env, ctx),
+        createOrchestrator: () => createOrchestrator(env, ctx, config),
       });
     }
 
@@ -115,7 +114,7 @@ export default {
       if (scopeErr) return jsonResponse({ error: scopeErr }, 400);
 
       const binding = config.bindings[0]!;
-      const orchestrator = createOrchestrator(env, ctx);
+      const orchestrator = createOrchestrator(env, ctx, config);
       const result = await orchestrator.handleFeishuMessage(binding.feishuAppId, {
         messageId: body.message_id ?? defaults.messageId,
         chatId: body.chat_id ?? defaults.chatId,
@@ -151,7 +150,7 @@ export default {
       if (!authorizeBearer(request, config.mcpHttpBearer)) {
         return jsonResponse({ error: "unauthorized" }, 401);
       }
-      const orchestrator = createOrchestrator(env, ctx);
+      const orchestrator = createOrchestrator(env, ctx, config);
       const handler = createMcpHandler(() => buildMcpServer(orchestrator), {
         route: "/mcp",
         legacy: "stateless",
@@ -163,6 +162,7 @@ export default {
   },
 
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    scheduleTimeoutSweep(env, ctx);
+    const config = await loadRelayConfig(env);
+    scheduleTimeoutSweep(env, ctx, config);
   },
 } satisfies ExportedHandler<Env>;

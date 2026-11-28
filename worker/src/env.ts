@@ -22,6 +22,10 @@ export interface Env {
   PILOT_FEISHU_BOT_OPEN_ID?: string;
   /** Optional leftover. Ignored for gating; the four operational switches control traffic. */
   RELAY_LIVE_UNTIL_MS?: string;
-  /** Optional. When set, replaces the single PILOT_* binding. Invalid JSON yields no bindings. */
+  /**
+   * Optional. When set and valid, replaces the single PILOT_* binding.
+   * Invalid JSON yields no bindings and does not fall through to D1 rows.
+   * Rows in D1 binding_settings are appended and cannot replace an id or app id already loaded.
+   */
   RELAY_BINDINGS_JSON?: string;
 }
