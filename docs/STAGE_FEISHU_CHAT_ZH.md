@@ -116,6 +116,8 @@ message.text 为空时不要调用工具。工具返回失败，或结果不明�
 
 现在单聊若带上合法的 `parent_id`，并且它不是当前这条自己，会用应用身份再请求一次官方[获取指定消息的内容](https://open.feishu.cn/document/server-docs/im-v1/message/get)：`GET /open-apis/im/v1/messages/{message_id}`。读到的显示名和正文放进本轮派发的 `message.replied_to`（`{ speaker, text }`）。没有 `parent_id` 时不出现该字段，也不发这次请求。
 
+父消息是富文本 `post`、Markdown 或交互卡片时，`replied_to.text` 写抽出来的可读正文：去掉标签，按原来的话语顺序拼接，不再只写「[富文本]」。飞书把 Markdown 原文放在 `content_v2`，旧的 `content` 会改写成 text 等标签；读得到 `content_v2` 里的句子时优先用它。图片、文件、语音这类没有正文的类型仍用简短占位。群 @ 和单聊共用这段抽取，所以群路径里的 `replied_to` 和 `group_recent` 也会写出富文本正文。字数上限，以及对 `open_id` / `chat_id` / `message_id` 的赤敏，保持不变。
+
 单聊不为这个去拉 `message.group_recent`，也不调用[获取会话历史消息](https://open.feishu.cn/document/server-docs/im-v1/message/list)（不带 `container_id_type=chat` 的列表）。不把原始 `message_id`、`open_id`、`chat_id` 写进 `replied_to`。不写入 `prior_turns`，也不 `appendTurn`。显示名规则与群路径相同：接口返回了名字就用名字；没有名字时用「发送人」「机器人」「群成员·xxxx」，不编造姓名。父消息 `deleted: true`，或获取接口返回 230110（消息已删除）时，跳过，不写 `replied_to`。群路径对 `deleted: true` 同样跳过；群路径在 230110 时仍会带上 `group_history_error`，这次不改群 @ 的这一行为。
 
 权限不足或接口失败时，单聊仍派发 `message.text` 和 `prior_turns`，不写 `replied_to`，也不附带 `group_history_error`（那个字段只表示群历史拉取失败）。不回传 token 或消息全文日志。

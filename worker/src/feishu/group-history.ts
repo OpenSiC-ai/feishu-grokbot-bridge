@@ -273,7 +273,13 @@ function optionalDisplayName(value: string | undefined): string | undefined {
 }
 
 function excerptContent(msgType: string | undefined, content: string | undefined, maxChars: number): string | undefined {
-  if (msgType && msgType !== "text") return clip(typePlaceholder(msgType), maxChars);
+  if (!msgType || msgType === "text") return excerptPlainText(content, maxChars);
+  const extracted = extractTypedBody(msgType, content);
+  if (extracted) return clip(redactRawIds(extracted), maxChars);
+  return clip(typePlaceholder(msgType), maxChars);
+}
+
+function excerptPlainText(content: string | undefined, maxChars: number): string | undefined {
   if (!content) return undefined;
   let text = "";
   try {
@@ -285,6 +291,335 @@ function excerptContent(msgType: string | undefined, content: string | undefined
   text = text.replace(/\s+/g, " ").trim();
   if (!text) return undefined;
   return clip(redactRawIds(text), maxChars);
+}
+
+const OPAQUE_MSG_TYPES = new Set(["image", "sticker", "audio", "media", "file", "folder", "share_chat", "share_user", "merge_forward"]);
+
+const SKIP_CONTENT_KEYS = new Set([
+  "user_id",
+  "open_id",
+  "union_id",
+  "chat_id",
+  "message_id",
+  "root_id",
+  "parent_id",
+  "image_key",
+  "file_key",
+  "img_key",
+  "href",
+  "url",
+  "pc_url",
+  "ios_url",
+  "android_url",
+  "default_url",
+  "token",
+  "tenant_key",
+  "app_id",
+  "id",
+  "sender_id",
+  "task_id",
+  "template_id",
+  "action",
+  "value",
+  "behaviors",
+  "callback",
+  "form_value",
+  "initial_date",
+  "start_time",
+  "end_time",
+  "due_time",
+  "create_time",
+  "update_time",
+  "longitude",
+  "latitude",
+  "duration",
+  "schema",
+  "type",
+  "size",
+  "width",
+  "margin",
+  "padding",
+  "text_align",
+  "text_size",
+  "color",
+  "style",
+  "language",
+  "emoji_type",
+  "tag",
+  "un_escape",
+  "is_short",
+  "config",
+  "icon",
+  "ud_icon",
+  "content_v2",
+]);
+
+const TEXT_CONTENT_KEYS = new Set(["text", "content", "title", "summary", "topic", "name", "placeholder", "label"]);
+
+/**
+ * 飞书获取富文本时，md 标签只留在 content_v2；content 会把 Markdown 改写成 text 等标签。
+ * 优先用 content_v2 里的原文，抽不出可读文字再退回 content。标签去掉，话语顺序保留。
+ */
+function extractTypedBody(msgType: string, content: string | undefined): string | undefined {
+  if (!content || OPAQUE_MSG_TYPES.has(msgType)) return undefined;
+  const parsed = parseContentJson(content);
+  if (parsed === undefined) {
+    const loose = cleanText(content);
+    if (!loose || loose.startsWith("{") || loose.startsWith("[")) return undefined;
+    return plainFromMarkdown(loose);
+  }
+  if (msgType === "post") return extractPost(parsed);
+  if (msgType === "interactive") return extractInteractive(parsed) ?? extractPost(parsed);
+  if (msgType === "system" && isRecord(parsed)) return extractSystem(parsed);
+  if (msgType === "todo" && isRecord(parsed)) return extractPost(parsed.summary) ?? joinParts(collectReadable(parsed.summary));
+  return extractPost(parsed) ?? extractInteractive(parsed) ?? joinParts(collectReadable(parsed));
+}
+
+function parseContentJson(content: string): unknown {
+  try {
+    const once = JSON.parse(content) as unknown;
+    if (typeof once === "string") {
+      try {
+        return JSON.parse(once) as unknown;
+      } catch {
+        return once;
+      }
+    }
+    return once;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractPost(value: unknown): string | undefined {
+  const body = unwrapLocale(value);
+  if (!body) return undefined;
+  const title = typeof body.title === "string" ? cleanText(body.title) : undefined;
+  const fromV2 = renderBlocks(body.content_v2);
+  const fromContent = renderBlocks(body.content);
+  const bodyText = hasProse(fromV2) ? fromV2 : fromContent || fromV2;
+  const elements = !bodyText && Array.isArray(body.elements) ? joinParts(collectBlocks(body.elements)) : undefined;
+  const structured = joinParts([title, bodyText, elements]);
+  if (structured) return structured;
+  return joinParts(collectReadable(body));
+}
+
+function extractInteractive(value: unknown): string | undefined {
+  const row = unwrapLocale(value);
+  if (!row) return undefined;
+  const title = readableCardTitle(row);
+  const fromElements = Array.isArray(row.elements) ? joinParts(collectBlocks(row.elements)) : undefined;
+  const fromBody = isRecord(row.body) ? joinParts(collectReadable(row.body)) : undefined;
+  const fromV2 = renderBlocks(row.content_v2);
+  const fromContent = renderBlocks(row.content);
+  const fromPost = hasProse(fromV2) ? fromV2 : fromContent || fromV2;
+  const fromI18n = i18nElementsText(row);
+  const body = hasProse(fromElements)
+    ? fromElements
+    : hasProse(fromBody)
+      ? fromBody
+      : hasProse(fromPost)
+        ? fromPost
+        : fromElements || fromBody || fromPost || fromI18n;
+  if (!title && !body) return undefined;
+  return joinParts([title, body]);
+}
+
+function extractSystem(row: Record<string, unknown>): string | undefined {
+  if (typeof row.template !== "string") return joinParts(collectReadable(row));
+  const filled = row.template.replace(/\{([A-Za-z0-9_]+)\}/g, (_match, key: string) => formatSystemValue(row[key]));
+  return cleanText(filled);
+}
+
+function formatSystemValue(value: unknown): string {
+  if (typeof value === "string") return looksLikeRawId(value) ? "" : value;
+  if (Array.isArray(value)) return value.map((item) => formatSystemValue(item)).filter(Boolean).join("、");
+  if (!isRecord(value)) return "";
+  const i18n = value.i18n_text;
+  if (isRecord(i18n) && typeof i18n.zh_cn === "string") return i18n.zh_cn;
+  if (typeof value.text === "string") return value.text;
+  return "";
+}
+
+function readableCardTitle(row: Record<string, unknown>): string | undefined {
+  if (typeof row.title === "string") return cleanText(row.title);
+  if (isRecord(row.title)) return joinParts(collectReadable(row.title));
+  if (isRecord(row.header)) return joinParts(collectReadable(row.header));
+  return undefined;
+}
+
+function i18nElementsText(row: Record<string, unknown>): string | undefined {
+  const bucket = row.i18n_elements ?? row.i18n_body;
+  if (!isRecord(bucket)) return undefined;
+  const zh = bucket.zh_cn ?? bucket.zh_CN;
+  if (Array.isArray(zh)) return joinParts(collectBlocks(zh));
+  if (isRecord(zh)) return joinParts(collectReadable(zh));
+  return undefined;
+}
+
+function renderBlocks(value: unknown): string | undefined {
+  if (typeof value === "string") return plainFromMarkdown(value);
+  if (!Array.isArray(value)) return undefined;
+  return joinParts(collectBlocks(value));
+}
+
+function collectBlocks(blocks: unknown[]): string[] {
+  const lines: string[] = [];
+  for (const block of blocks) {
+    if (Array.isArray(block)) {
+      const line = block.map((node) => joinParts(collectReadable(node)) ?? "").join("");
+      const trimmed = line.replace(/\s+/g, " ").trim();
+      if (trimmed) lines.push(trimmed);
+      continue;
+    }
+    const piece = joinParts(collectReadable(block));
+    if (piece) lines.push(piece);
+  }
+  return lines;
+}
+
+function collectReadable(value: unknown, depth = 0): string[] {
+  if (depth > 12 || value == null) return [];
+  if (typeof value === "string") return keepLooseString(value) ? [value.trim()] : [];
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => (typeof item === "string" ? (keepLooseString(item) ? [item.trim()] : []) : collectReadable(item, depth + 1)));
+  }
+  if (!isRecord(value)) return [];
+  const tag = typeof value.tag === "string" ? value.tag : "";
+  if (tag === "img" || tag === "image") return ["[图片]"];
+  if (tag === "media") return ["[媒体]"];
+  if (tag === "emotion" || tag === "hr") return [];
+  if (tag === "at") {
+    const name = typeof value.user_name === "string" ? value.user_name.trim() : "";
+    return name && !looksLikeRawId(name) ? [`@${name}`] : [];
+  }
+  if (tag === "md" || tag === "markdown" || tag === "lark_md") {
+    const plain = plainFromMarkdown(firstString(value.text, value.content));
+    return plain ? [plain] : [];
+  }
+  if (tag === "a") {
+    const label = cleanText(firstString(value.text, value.content));
+    if (label) return [label];
+    const href = typeof value.href === "string" ? value.href.trim() : "";
+    return /^https?:\/\//i.test(href) && !looksLikeRawId(href) ? [href] : [];
+  }
+  if (tag === "text" || tag === "plain_text" || tag === "button" || tag === "code" || tag === "code_block") {
+    const raw = cleanText(firstString(value.text, value.content));
+    return raw ? [raw] : [];
+  }
+  if (tag === "note" && Array.isArray(value.elements)) return collectReadable(value.elements, depth + 1);
+
+  const parts: string[] = [];
+  for (const [key, child] of Object.entries(value)) {
+    if (SKIP_CONTENT_KEYS.has(key)) continue;
+    if (key === "options" && Array.isArray(child)) {
+      parts.push(...collectReadable(child, depth + 1));
+      continue;
+    }
+    if (typeof child === "string" && TEXT_CONTENT_KEYS.has(key)) {
+      const text = tag === "markdown" || tag === "lark_md" || tag === "md" ? plainFromMarkdown(child) : cleanText(child);
+      if (text) parts.push(text);
+      continue;
+    }
+    parts.push(...collectReadable(child, depth + 1));
+  }
+  return parts;
+}
+
+function plainFromMarkdown(source: string): string {
+  let text = source.replace(/\r\n/g, "\n");
+  text = text.replace(/<at\b[^>]*\/>/gi, "");
+  text = text.replace(/<at\b[^>]*>([\s\S]*?)<\/at>/gi, (_match, inner: string) => {
+    const name = String(inner).replace(/<[^>]+>/g, "").trim();
+    if (!name || looksLikeRawId(name)) return "";
+    return `@${name}`;
+  });
+  text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, (_match, alt: string) => {
+    const caption = alt.trim();
+    if (!caption || caption.toLowerCase() === "img" || looksLikeRawId(caption) || /^img_/i.test(caption)) return "[图片]";
+    return caption;
+  });
+  text = text.replace(/\[([^\]]*)\]\(([^)]*)\)/g, (_match, label: string, href: string) => {
+    const visible = label.trim();
+    if (visible && !looksLikeRawId(visible)) return visible;
+    const target = href.trim();
+    if (/^https?:\/\//i.test(target) && !looksLikeRawId(target)) return target;
+    return "";
+  });
+  text = text.replace(/<[^>\n]+>/g, "");
+  text = text.replace(/```[^\n]*\n?/g, "");
+  text = text.replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "");
+  text = text.replace(/^[ \t]{0,3}>[ \t]?/gm, "");
+  text = text.replace(/^[ \t]{0,3}(?:[-*+]|\d+\.)[ \t]+(?:\[[ xX]\][ \t]+)?/gm, "");
+  text = text.replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/gm, "");
+  text = text.replace(/\|/g, " ");
+  text = text.replace(/\*\*([^*]+)\*\*/g, "$1");
+  text = text.replace(/__([^_]+)__/g, "$1");
+  text = text.replace(/~~([^~]+)~~/g, "$1");
+  text = text.replace(/`([^`]+)`/g, "$1");
+  text = text.replace(/(^|\s)\*([^*\n]+)\*(?=\s|$)/g, "$1$2");
+  text = text.replace(/\*\*|~~/g, "");
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function unwrapLocale(value: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(value)) return undefined;
+  for (const key of ["zh_cn", "zh_CN", "en_us", "en_US", "ja_jp", "ja_JP"]) {
+    const locale = value[key];
+    if (!isRecord(locale)) continue;
+    if (
+      Array.isArray(locale.content) ||
+      Array.isArray(locale.content_v2) ||
+      typeof locale.content_v2 === "string" ||
+      typeof locale.title === "string" ||
+      Array.isArray(locale.elements) ||
+      isRecord(locale.header) ||
+      isRecord(locale.body)
+    ) {
+      return locale;
+    }
+  }
+  return value;
+}
+
+function hasProse(value: string | undefined): boolean {
+  if (!value) return false;
+  return value.replace(/\[(?:图片|媒体|表情|文件)\]/g, "").trim().length > 0;
+}
+
+function joinParts(parts: Array<string | undefined>): string | undefined {
+  const text = parts
+    .filter((part): part is string => Boolean(part && part.trim()))
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text || undefined;
+}
+
+function cleanText(value: string): string | undefined {
+  const text = value.replace(/\s+/g, " ").trim();
+  if (!text || looksLikeRawId(text)) return undefined;
+  return text;
+}
+
+function keepLooseString(value: string): boolean {
+  return Boolean(cleanText(value));
+}
+
+function firstString(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return "";
+}
+
+function looksLikeRawId(value: string): boolean {
+  const trimmed = value.trim();
+  return RAW_ID_RE.test(trimmed) || /^@_user_\d+$/i.test(trimmed) || /^img_[A-Za-z0-9_-]{4,}$/i.test(trimmed) || /^file_[A-Za-z0-9_-]{4,}$/i.test(trimmed);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 function typePlaceholder(msgType: string): string {
