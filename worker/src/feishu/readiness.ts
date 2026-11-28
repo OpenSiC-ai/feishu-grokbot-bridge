@@ -79,3 +79,18 @@ export function describeFeishuIngress(config: RelayConfig, binding?: BindingConf
       "Encrypt key, verification token, app id, and bot open_id are present. live_feishu_verified stays false; no Feishu handshake is claimed.",
   };
 }
+
+export type FeishuBindingHealth = {
+  binding_id: string;
+  feishu_crypto_ingress: FeishuIngressReadiness;
+  feishu_app_secret_present: boolean;
+};
+
+/** One readiness row per loaded binding. Does not include secrets, tokens, or open_id. */
+export function describeFeishuBindings(config: RelayConfig): FeishuBindingHealth[] {
+  return config.bindings.map((binding) => ({
+    binding_id: binding.bindingId,
+    feishu_crypto_ingress: describeFeishuIngress(config, binding),
+    feishu_app_secret_present: Boolean(binding.feishuAppSecret),
+  }));
+}

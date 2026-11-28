@@ -9,6 +9,10 @@ export type DirectAllowTarget = {
   chatId?: string;
 };
 
+/**
+ * The shared Worker secret RELAY_MCP_HTTP_BEARER authenticates only as this binding.
+ * It is not a direct-send default and does not mean "whichever bot is loaded".
+ */
 export const PILOT_DIRECT_BINDING_ID = "pilot-jiang-sicheng";
 
 export const DIRECT_SEND_HOURLY_LIMIT = 10;
@@ -25,6 +29,9 @@ export const FORBIDDEN_DIRECT_RECIPIENT_KEYS = [
   "receive_id",
   "receive_id_type",
 ] as const;
+
+/** Caller-supplied identity. Direct send takes the binding from MCP auth, never from these fields. */
+export const FORBIDDEN_DIRECT_CALLER_KEYS = ["binding_id", "binding", "grok_bot_id", "bot"] as const;
 
 const RAW_ID_RE = /^(ou_|oc_|om_|on_|cli_|ud_)[A-Za-z0-9_-]{3,}$/i;
 export const OPEN_ID_RE = /^ou_[A-Za-z0-9]{4,64}$/;
@@ -85,6 +92,11 @@ export function looksLikeRecipientId(value: string): boolean {
 export function forbiddenRecipientFields(args: Record<string, unknown> | undefined): string[] {
   if (!args) return [];
   return FORBIDDEN_DIRECT_RECIPIENT_KEYS.filter((key) => Object.prototype.hasOwnProperty.call(args, key));
+}
+
+export function forbiddenDirectCallerFields(args: Record<string, unknown> | undefined): string[] {
+  if (!args) return [];
+  return [...forbiddenRecipientFields(args), ...FORBIDDEN_DIRECT_CALLER_KEYS.filter((key) => Object.prototype.hasOwnProperty.call(args, key))];
 }
 
 export function targetIdentity(target: { receiveIdType: string; receiveId: string }): string {

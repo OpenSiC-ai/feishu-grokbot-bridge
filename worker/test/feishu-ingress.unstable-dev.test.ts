@@ -51,6 +51,7 @@ describe("feishu ingress (unstable_dev + D1)", () => {
       live_window_open: boolean;
       pilot_synthetic_ingress_enabled: boolean;
       feishu_crypto_ingress: { status: string; live_feishu_verified: boolean; blockers: string[] };
+      feishu_bindings: Array<{ binding_id: string; feishu_crypto_ingress: { status: string } }>;
     };
     expect(json.ok).toBe(true);
     expect(json.masterDryRun).toBe(true);
@@ -61,9 +62,14 @@ describe("feishu ingress (unstable_dev + D1)", () => {
     expect(json.feishu_crypto_ingress.status).toBe("configured_unverified");
     expect(json.feishu_crypto_ingress.live_feishu_verified).toBe(false);
     expect(json.feishu_crypto_ingress.blockers).toEqual([]);
+    expect(json.feishu_bindings).toHaveLength(1);
+    expect(json.feishu_bindings[0]?.binding_id).toBe(FEISHU_FIXTURE.bindingId);
+    expect(json.feishu_bindings[0]?.feishu_crypto_ingress.status).toBe("configured_unverified");
     const body = JSON.stringify(json);
     expect(body).not.toContain(FEISHU_FIXTURE.encryptKey);
     expect(body).not.toContain(FEISHU_FIXTURE.verificationToken);
+    expect(body).not.toContain(FEISHU_FIXTURE.botOpenId);
+    expect(body).not.toContain(FEISHU_FIXTURE.userOpenId);
   });
 
   it("rejects a bad signature", async () => {

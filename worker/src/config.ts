@@ -26,6 +26,12 @@ export type BindingConfig = {
   /** Server-side aliases only. IDs come from env names in the bindings document, never from MCP. */
   directAllowlist?: DirectAllowTarget[];
   /**
+   * MCP bearer loaded from binding_settings.mcp_http_bearer.
+   * Absent on the PILOT_* binding. That caller uses RelayConfig.mcpHttpBearer,
+   * which authenticates only as pilot-jiang-sicheng. Never log this value.
+   */
+  mcpHttpBearer?: string;
+  /**
    * Set for a row loaded from binding_settings.
    * Missing ingress secrets do not fall back to worker-level PILOT_* values.
    */

@@ -348,7 +348,7 @@ describe("feishu_send_direct", () => {
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
     await rememberThenClose(orch, store, 5_000, parsedP2p());
-    const result = await orch.completeFeishuDirect({ text: "主动问好", idempotencyKey: "idemp-unique-p2p" });
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "主动问好", idempotencyKey: "idemp-unique-p2p" });
     expect(result).toMatchObject({ ok: true, dryRun: false });
     const sent = messageApiCalls(calls);
     expect(sent).toHaveLength(1);
@@ -381,7 +381,7 @@ describe("feishu_send_direct", () => {
       now: () => 5_000,
     });
     await rememberThenClose(orch, store, 5_000, parsedP2p());
-    const result = await orch.completeFeishuDirect({ text: "hi", idempotencyKey: "idemp-many-targets" });
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "hi", idempotencyKey: "idemp-many-targets" });
     expect(result).toEqual({ ok: false, error: "target_required" });
     expect(messageApiCalls(calls)).toHaveLength(0);
     expect(contactApiCalls(calls)).toHaveLength(0);
@@ -401,7 +401,7 @@ describe("feishu_send_direct", () => {
       text: "@bot 同步",
       mentionedBot: true,
     });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "群提醒",
       idempotencyKey: "idemp-group-unique",
       target: "项目群",
@@ -433,7 +433,7 @@ describe("feishu_send_direct", () => {
       now: () => 5_000,
     });
     expect(await store.listKnownDirectTargets("pilot-jiang-sicheng")).toEqual([]);
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "首条主动消息",
       idempotencyKey: "idemp-allowlist-p2p",
       target: "同事甲",
@@ -465,10 +465,10 @@ describe("feishu_send_direct", () => {
       now: () => 5_000,
     });
     await rememberThenClose(orch, store, 5_000, parsedP2p({ senderName: "Alice Smith" }));
-    const fuzzy = await orch.completeFeishuDirect({ text: "x", idempotencyKey: "k-fuzzy", target: "Alice" });
-    const unknown = await orch.completeFeishuDirect({ text: "x", idempotencyKey: "k-unknown", target: "陌生人" });
-    const ambiguous = await orch.completeFeishuDirect({ text: "x", idempotencyKey: "k-ambig", target: "Alice Smith" });
-    const rawId = await orch.completeFeishuDirect({ text: "x", idempotencyKey: "k-raw", target: OPEN_ID });
+    const fuzzy = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "x", idempotencyKey: "k-fuzzy", target: "Alice" });
+    const unknown = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "x", idempotencyKey: "k-unknown", target: "陌生人" });
+    const ambiguous = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "x", idempotencyKey: "k-ambig", target: "Alice Smith" });
+    const rawId = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "x", idempotencyKey: "k-raw", target: OPEN_ID });
     expect(fuzzy.error).toBe("target_not_found");
     expect(unknown.error).toBe("target_not_found");
     expect(ambiguous.error).toBe("target_ambiguous");
@@ -486,7 +486,7 @@ describe("feishu_send_direct", () => {
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
     await rememberThenClose(orch, store, 5_000, parsedP2p());
-    const asTarget = await orch.completeFeishuDirect({
+    const asTarget = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "nope",
       idempotencyKey: "k-id-as-target",
       target: ALLOW_OPEN_ID,
@@ -502,12 +502,12 @@ describe("feishu_send_direct", () => {
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
     await rememberThenClose(orch, store, 5_000, parsedP2p());
-    const firstDirect = await orch.completeFeishuDirect({ text: "先主动", idempotencyKey: "k-before-reply" });
+    const firstDirect = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "先主动", idempotencyKey: "k-before-reply" });
     expect(firstDirect.ok).toBe(true);
 
     const inbound = await orch.handleFeishuMessage(APP, parsedP2p({ messageId: "om_inboundp2p0000002", text: "第二轮" }));
     expect(inbound.relayCapability).toBeTruthy();
-    const blocked = await orch.completeFeishuDirect({ text: "不该再发", idempotencyKey: "k-during-reply" });
+    const blocked = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "不该再发", idempotencyKey: "k-during-reply" });
     expect(blocked).toEqual({ ok: false, error: "use_feishu_send_reply" });
 
     const reply = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability!, text: "正式回复" });
@@ -526,8 +526,8 @@ describe("feishu_send_direct", () => {
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
     await rememberThenClose(orch, store, 5_000, parsedP2p());
-    const first = await orch.completeFeishuDirect({ text: "只发一次", idempotencyKey: "same-key" });
-    const second = await orch.completeFeishuDirect({ text: "只发一次", idempotencyKey: "same-key" });
+    const first = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "只发一次", idempotencyKey: "same-key" });
+    const second = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "只发一次", idempotencyKey: "same-key" });
     expect(first).toMatchObject({ ok: true, dryRun: false });
     expect(second).toMatchObject({ ok: true, duplicate: true });
     expect(messageApiCalls(calls)).toHaveLength(1);
@@ -543,7 +543,7 @@ describe("feishu_send_direct", () => {
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl: download, now: () => 5_000 });
     await rememberThenClose(orch, store, 5_000, parsedP2p());
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: `## 标题\n\n![说明](${IMAGE_URL})`,
       idempotencyKey: "k-md-image",
     });
@@ -567,9 +567,9 @@ describe("feishu_send_direct", () => {
       now: () => 5_000,
     });
     await rememberThenClose(orch, store, 5_000, parsedP2p());
-    expect((await orch.completeFeishuDirect({ text: "one", idempotencyKey: "rate-1" })).ok).toBe(true);
-    expect((await orch.completeFeishuDirect({ text: "two", idempotencyKey: "rate-2" })).ok).toBe(true);
-    const third = await orch.completeFeishuDirect({ text: "three", idempotencyKey: "rate-3" });
+    expect((await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "one", idempotencyKey: "rate-1" })).ok).toBe(true);
+    expect((await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "two", idempotencyKey: "rate-2" })).ok).toBe(true);
+    const third = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "three", idempotencyKey: "rate-3" });
     expect(third).toEqual({ ok: false, error: "direct_rate_limited" });
     expect(messageApiCalls(calls)).toHaveLength(2);
   });
@@ -585,9 +585,9 @@ describe("feishu_send_direct", () => {
     });
     await rememberThenClose(orch, store, 5_000, parsedP2p());
     for (let i = 1; i <= 5; i += 1) {
-      expect((await orch.completeFeishuDirect({ text: `qps-${i}`, idempotencyKey: `qps-${i}` })).ok).toBe(true);
+      expect((await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: `qps-${i}`, idempotencyKey: `qps-${i}` })).ok).toBe(true);
     }
-    const sixth = await orch.completeFeishuDirect({ text: "qps-6", idempotencyKey: "qps-6" });
+    const sixth = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "qps-6", idempotencyKey: "qps-6" });
     expect(sixth).toEqual({ ok: false, error: "feishu_rate_limited" });
     expect(messageApiCalls(calls)).toHaveLength(5);
   });
@@ -599,7 +599,7 @@ describe("feishu_send_direct contact lookup", () => {
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
     await rememberThenClose(orch, store, 5_000, parsedP2p());
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "已认识的人",
       idempotencyKey: "k-known-unique-no-contact",
       target: "试点用户",
@@ -630,7 +630,7 @@ describe("feishu_send_direct contact lookup", () => {
       now: () => 5_000,
     });
     await rememberThenClose(orch, store, 5_000, parsedP2p({ senderName: "Alice Smith" }));
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "不该再挑一个",
       idempotencyKey: "k-ambiguous-no-contact",
       target: "Alice Smith",
@@ -647,13 +647,13 @@ describe("feishu_send_direct contact lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const none = await orch.completeFeishuDirect({ text: "没有目标", idempotencyKey: "k-omit-none" });
+    const none = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "没有目标", idempotencyKey: "k-omit-none" });
     expect(none).toEqual({ ok: false, error: "target_required" });
     expect(contactApiCalls(calls)).toHaveLength(0);
     expect(joinedChatApiCalls(calls)).toHaveLength(0);
 
     await rememberThenClose(orch, store, 5_000, parsedP2p());
-    const unique = await orch.completeFeishuDirect({ text: "唯一已知", idempotencyKey: "k-omit-unique" });
+    const unique = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "唯一已知", idempotencyKey: "k-omit-unique" });
     expect(unique).toMatchObject({ ok: true, dryRun: false });
     expect(contactApiCalls(calls)).toHaveLength(0);
     expect(joinedChatApiCalls(calls)).toHaveLength(0);
@@ -666,7 +666,7 @@ describe("feishu_send_direct contact lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "给未聊过的人",
       idempotencyKey: "k-contact-name",
       target: "张 三",
@@ -691,7 +691,7 @@ describe("feishu_send_direct contact lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "英文名",
       idempotencyKey: "k-contact-en-name",
       target: "si li",
@@ -716,7 +716,7 @@ describe("feishu_send_direct contact lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "范围直属用户",
       idempotencyKey: "k-contact-scope-user",
       target: "王五",
@@ -732,7 +732,7 @@ describe("feishu_send_direct contact lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "没有这个人",
       idempotencyKey: "k-contact-none",
       target: "陌生人",
@@ -751,7 +751,7 @@ describe("feishu_send_direct contact lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "两个同名",
       idempotencyKey: "k-contact-ambiguous",
       target: "张三",
@@ -766,7 +766,7 @@ describe("feishu_send_direct contact lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "没权限",
       idempotencyKey: "k-contact-permission",
       target: "张三",
@@ -783,7 +783,7 @@ describe("feishu_send_direct contact lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const asTarget = await orch.completeFeishuDirect({
+    const asTarget = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "不要用 ID",
       idempotencyKey: "k-id-still-rejected",
       target: CONTACT_OPEN_ID,
@@ -803,7 +803,7 @@ describe("feishu_send_direct joined chat lookup", () => {
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
     await rememberThenClose(orch, store, 5_000, parsedP2p());
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "已认识的人",
       idempotencyKey: "k-known-unique-no-chats",
       target: "试点用户",
@@ -834,7 +834,7 @@ describe("feishu_send_direct joined chat lookup", () => {
       now: () => 5_000,
     });
     await rememberThenClose(orch, store, 5_000, parsedP2p({ senderName: "Alice Smith" }));
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "不该再挑群",
       idempotencyKey: "k-ambiguous-no-chats",
       target: "Alice Smith",
@@ -851,12 +851,12 @@ describe("feishu_send_direct joined chat lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const none = await orch.completeFeishuDirect({ text: "没有目标", idempotencyKey: "k-omit-no-chats" });
+    const none = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "没有目标", idempotencyKey: "k-omit-no-chats" });
     expect(none).toEqual({ ok: false, error: "target_required" });
     expect(joinedChatApiCalls(calls)).toHaveLength(0);
 
     await rememberThenClose(orch, store, 5_000, parsedP2p());
-    const unique = await orch.completeFeishuDirect({ text: "唯一已知", idempotencyKey: "k-omit-unique-no-chats" });
+    const unique = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "唯一已知", idempotencyKey: "k-omit-unique-no-chats" });
     expect(unique).toMatchObject({ ok: true, dryRun: false });
     expect(joinedChatApiCalls(calls)).toHaveLength(0);
   });
@@ -868,7 +868,7 @@ describe("feishu_send_direct joined chat lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "给已在但未艾特的群",
       idempotencyKey: "k-joined-chat-name",
       target: "从未被艾特的群",
@@ -902,7 +902,7 @@ describe("feishu_send_direct joined chat lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "用返回的英文群名",
       idempotencyKey: "k-joined-i18n",
       target: "pilot chat",
@@ -919,7 +919,7 @@ describe("feishu_send_direct joined chat lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "都不叫这个",
       idempotencyKey: "k-joined-none",
       target: "陌生人",
@@ -939,7 +939,7 @@ describe("feishu_send_direct joined chat lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "两个同名群",
       idempotencyKey: "k-joined-ambiguous",
       target: "同名群",
@@ -955,7 +955,7 @@ describe("feishu_send_direct joined chat lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "人与群同名",
       idempotencyKey: "k-person-and-group",
       target: "同名目标",
@@ -974,7 +974,7 @@ describe("feishu_send_direct joined chat lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "只命中群",
       idempotencyKey: "k-group-only",
       target: "从未被艾特的群",
@@ -992,7 +992,7 @@ describe("feishu_send_direct joined chat lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "没群列表权限",
       idempotencyKey: "k-chat-list-permission",
       target: "从未被艾特的群",
@@ -1011,7 +1011,7 @@ describe("feishu_send_direct joined chat lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const result = await orch.completeFeishuDirect({
+    const result = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "通讯录仍可用",
       idempotencyKey: "k-contact-despite-chat-perm",
       target: "张三",
@@ -1027,7 +1027,7 @@ describe("feishu_send_direct joined chat lookup", () => {
     });
     const store = new MemoryRelayStore();
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
-    const asTarget = await orch.completeFeishuDirect({
+    const asTarget = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "不要用 ID",
       idempotencyKey: "k-chat-id-still-rejected",
       target: JOINED_GROUP_ID,
@@ -1046,7 +1046,7 @@ describe("feishu_send_direct with an open inbound capability", () => {
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
     const inbound = await orch.handleFeishuMessage(APP, parsedP2p());
     expect(inbound.relayCapability).toBeTruthy();
-    const blocked = await orch.completeFeishuDirect({ text: "不要省略目标", idempotencyKey: "k-open-omit" });
+    const blocked = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "不要省略目标", idempotencyKey: "k-open-omit" });
     expect(blocked).toEqual({ ok: false, error: "use_feishu_send_reply" });
     expect(messageApiCalls(calls)).toHaveLength(0);
     expect(contactApiCalls(calls)).toHaveLength(0);
@@ -1061,7 +1061,7 @@ describe("feishu_send_direct with an open inbound capability", () => {
     const orch = new RelayOrchestrator({ config: liveConfig(), store, fetchImpl, now: () => 5_000 });
     await rememberThenClose(orch, store, 5_000, parsedP2p());
     const inbound = await orch.handleFeishuMessage(APP, parsedP2p({ messageId: "om_inboundp2p0000003", text: "再向我发" }));
-    const blocked = await orch.completeFeishuDirect({
+    const blocked = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "不应直接发回当前私聊",
       idempotencyKey: "k-open-same-p2p",
       target: "试点用户",
@@ -1085,7 +1085,7 @@ describe("feishu_send_direct with an open inbound capability", () => {
       text: "@bot 在群里说",
       mentionedBot: true,
     });
-    const blocked = await orch.completeFeishuDirect({
+    const blocked = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "不应直接发回当前群",
       idempotencyKey: "k-open-same-group",
       target: "项目群",
@@ -1111,7 +1111,7 @@ describe("feishu_send_direct with an open inbound capability", () => {
     });
     const inbound = await orch.handleFeishuMessage(APP, parsedP2p({ messageId: "om_inboundp2p0000004", text: "请再向内部测试群发一条" }));
     expect(inbound.relayCapability).toBeTruthy();
-    const sent = await orch.completeFeishuDirect({
+    const sent = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "群测试消息",
       idempotencyKey: "k-open-other-group",
       target: "内部测试群",
@@ -1152,7 +1152,7 @@ describe("feishu_send_direct with an open inbound capability", () => {
       now: () => 5_000,
     });
     const inbound = await orch.handleFeishuMessage(APP, parsedP2p());
-    const sent = await orch.completeFeishuDirect({
+    const sent = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng",
       text: "发给另一个人",
       idempotencyKey: "k-open-other-person",
       target: "同事甲",
@@ -1190,9 +1190,9 @@ describe("feishu_send_direct with an open inbound capability", () => {
       APP,
       parsedP2p({ messageId: "om_inboundp2p0000005", text: "还有未完成回复", senderName: "Alice Smith" })
     );
-    const missing = await orch.completeFeishuDirect({ text: "x", idempotencyKey: "k-open-missing", target: "陌生人" });
-    const invalid = await orch.completeFeishuDirect({ text: "x", idempotencyKey: "k-open-invalid", target: OPEN_ID });
-    const ambiguous = await orch.completeFeishuDirect({ text: "x", idempotencyKey: "k-open-ambig", target: "Alice Smith" });
+    const missing = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "x", idempotencyKey: "k-open-missing", target: "陌生人" });
+    const invalid = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "x", idempotencyKey: "k-open-invalid", target: OPEN_ID });
+    const ambiguous = await orch.completeFeishuDirect({ bindingId: "pilot-jiang-sicheng", text: "x", idempotencyKey: "k-open-ambig", target: "Alice Smith" });
     expect(missing).toEqual({ ok: false, error: "target_not_found" });
     expect(invalid).toEqual({ ok: false, error: "target_invalid" });
     expect(ambiguous).toEqual({ ok: false, error: "target_ambiguous" });

@@ -12,7 +12,8 @@
     "d1:migrate:local": "wrangler d1 migrations apply RELAY_DB --local",
     "d1:migrate:vitest-all": "wrangler d1 migrations apply RELAY_DB --local --config wrangler.vitest.toml && wrangler d1 migrations apply RELAY_DB --local --config wrangler.vitest-ttl.toml && wrangler d1 migrations apply RELAY_DB --local --config wrangler.vitest-ingress-off.toml && wrangler d1 migrations apply RELAY_DB --local --config wrangler.vitest-feishu-on.toml && wrangler d1 migrations apply RELAY_DB --local --config wrangler.vitest-feishu-ingress.toml",
     "d1:migrate:remote": "echo 'Ops: Wu SiChun runs wrangler d1 migrations apply RELAY_DB --remote'",
-    "print-binding-secrets-sql": "node --experimental-strip-types scripts/print-binding-secrets-sql.ts"
+    "print-binding-secrets-sql": "node --experimental-strip-types scripts/print-binding-secrets-sql.ts",
+    "print-binding-mcp-bearer-sql": "node --experimental-strip-types scripts/print-binding-mcp-bearer-sql.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.3.1",

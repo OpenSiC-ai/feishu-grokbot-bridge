@@ -111,19 +111,19 @@ message.text 为空时不要调用工具。工具返回失败，或结果不明�
 
 ## 主动发送
 
-MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会话加绑定白名单的主动发信已随生产模块 v36 换上；「按显示名查通讯录」已包含在生产模块 v37 中；按机器人已加入群的显示名解析已包含在生产模块 v38 中（飞书可见验收已通过）。本节再增加的规则是：从飞书当前对话发起时，只要 `target` 唯一命中的是另一个人或另一个群，也可以 `feishu_send_direct`。该交叉会话规则只存在于当前仓库，尚未部署。离线测试通过不等于飞书验收。
+MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会话加绑定白名单的主动发信已随生产模块 v36 换上；「按显示名查通讯录」已包含在生产模块 v37 中；按机器人已加入群的显示名解析已包含在生产模块 v38 中（飞书可见验收已通过）。从飞书当前对话发起时，只要 `target` 唯一命中的是另一个人或另一个群，也可以 `feishu_send_direct`。这条交叉会话守卫已经在 `completeFeishuDirect` 里：省略 `target`，或唯一命中就是当前入站对话，返回 `use_feishu_send_reply`。离线测试通过不等于飞书验收。
 
 `feishu_send_reply` 仍然只用于飞书入站叫醒的这一轮：必须带 `relay_capability`，目标是 capability 里的入站消息，走[回复消息](https://open.feishu.cn/document/server-docs/im-v1/message/reply)，同一 capability 只能成功出站一次。不要改这个语义，也不要改现有入站 webhook 例程的主路径。
 
-`feishu_send_direct` 用于主动发消息到试点绑定里的单聊或群，既可以从没有飞书入站的 Grok 对话发起，也可以在飞书里对机器人说话时，要求把一条消息发到另一个人或另一个群。它走官方[发送消息](https://open.feishu.cn/document/server-docs/im-v1/message/create?lang=zh-CN)：`POST /open-apis/im/v1/messages`。单聊的 `receive_id_type` 是 `open_id`，群是 `chat_id`，接收人标识只由服务端填入。发送权限仍只用已有的 `im:message:send_as_bot`。不要开通更宽的 `im:message`、群全量收消息、批量发送，也不要开通官方「搜索用户」所需的 `contact:user:search`，不要用手机号或邮箱查 ID。
+`feishu_send_direct` 用于主动发消息到调用方这条绑定的单聊或群，既可以从没有飞书入站的 Grok 对话发起，也可以在飞书里对机器人说话时，要求把一条消息发到另一个人或另一个群。发出去的是这一条绑定自己的飞书应用。调用方只由 MCP Bearer 决定，工具参数不能自报 binding、bot、chat、open、user 或 receive id。现有共用 `RELAY_MCP_HTTP_BEARER` 只代表 `pilot-jiang-sicheng`，连接 URL 仍是 `https://<worker-host>/mcp`。其他绑定把各自的 MCP Bearer 放在 `binding_settings.mcp_http_bearer`，URL 相同，不新增 Worker Secret。已知会话、白名单、通讯录和已加入群查找、未完成入站守卫、每小时配额都只算这一条绑定。它走官方[发送消息](https://open.feishu.cn/document/server-docs/im-v1/message/create?lang=zh-CN)：`POST /open-apis/im/v1/messages`。单聊的 `receive_id_type` 是 `open_id`，群是 `chat_id`，接收人标识只由服务端填入。发送权限仍只用已有的 `im:message:send_as_bot`。不要开通更宽的 `im:message`、群全量收消息、批量发送，也不要开通官方「搜索用户」所需的 `contact:user:search`，不要用手机号或邮箱查 ID。
 
-入参是必填 `text`、必填 `idempotency_key`，以及可选的 `format` / `images` / `target`。Markdown 和图片复用已有的出站逻辑。`idempotency_key` 会映射到飞书 `uuid`（1 小时去重），中继自己再按绑定做更长窗口幂等，同一 key 不会发出两条。调用方不能传 `chat_id`、`open_id`、`bot_id`、`message_id`、`union_id`、`user_id`、`receive_id`，这些 ID 也不能当作 `target`。应用可用范围改成全员，并不放宽调用方传入。本工具不依赖、不消费、不延长 `relay_capability`，成功发出后也不清除当前对话的回执；之后仍可对当前入站对话调用 `feishu_send_reply`。若当前试点绑定上还有未完成回复的有效 capability：省略 `target` 时仍返回 `use_feishu_send_reply`，不发；提供了 `target` 时先按现有顺序解析，解析失败（如 `target_not_found` / `target_ambiguous` / `target_invalid`，以及权限或扫描上限错误）仍返回原错误，不冒充成 `use_feishu_send_reply`。唯一命中若就是这条入站 capability 所属对话（同一 `chat_id`，或同一 p2p 对手），仍返回 `use_feishu_send_reply`，应改用 `feishu_send_reply`；唯一命中若是另一个人或另一个群，则允许发出。这条交叉会话规则尚未部署。
+入参是必填 `text`、必填 `idempotency_key`，以及可选的 `format` / `images` / `target`。Markdown 和图片复用已有的出站逻辑。`idempotency_key` 会映射到飞书 `uuid`（1 小时去重），中继自己再按绑定做更长窗口幂等，同一 key 不会发出两条。调用方不能传 `chat_id`、`open_id`、`bot_id`、`message_id`、`union_id`、`user_id`、`receive_id`，这些 ID 也不能当作 `target`。应用可用范围改成全员，并不放宽调用方传入。本工具不依赖、不消费、不延长 `relay_capability`，成功发出后也不清除当前对话的回执；之后仍可对当前入站对话调用 `feishu_send_reply`。若调用方这条绑定上还有未完成回复的有效 capability：省略 `target` 时仍返回 `use_feishu_send_reply`，不发；提供了 `target` 时先按现有顺序解析，解析失败（如 `target_not_found` / `target_ambiguous` / `target_invalid`，以及权限或扫描上限错误）仍返回原错误，不冒充成 `use_feishu_send_reply`。唯一命中若就是这条入站 capability 所属对话（同一 `chat_id`，或同一 p2p 对手），仍返回 `use_feishu_send_reply`，应改用 `feishu_send_reply`；唯一命中若是另一个人或另一个群，则允许发出。
 
 ### 名字解析顺序（必须在服务端完成）
 
 `target` 只能是显示名或绑定白名单里的别名。匹配前会做 Unicode NFC、去掉首尾空格、把连续空白收成一个空格，再按 `en-US` 大小写不敏感比较，必须整词唯一匹配，不做前缀或模糊搜索。
 
-1. 省略 `target`：行为与原先相同。仅当该试点绑定 `pilot-jiang-sicheng` 的已知会话与白名单合并去重后恰好 1 个可发目标才发送；否则返回 `target_required`。禁止因为省略名字而去通讯录或已加入群里挑一个目标。
+1. 省略 `target`：行为与原先相同。仅当调用方这条绑定的已知会话与白名单合并去重后恰好 1 个可发目标才发送；否则返回 `target_required`。禁止因为省略名字而去通讯录或已加入群里挑一个目标。
 2. 提供了 `target`：先按上述规则对已知会话和白名单做唯一匹配。已唯一命中就用它，不再查通讯录，也不查已加入群。对上多个（`target_ambiguous`）仍失败关闭，不会转后续查找再挑一个。`target` 看起来像飞书 ID 时返回 `target_invalid`，也不查。
 3. 仅当提供了 `target` 且已知会话加白名单是 `target_not_found` 时，才用应用身份（`tenant_access_token`，不用 `user_access_token`）同时做两件事：按现有规则查通讯录（只解析单聊 `open_id`），以及按机器人已加入的群做整词唯一匹配（只解析群 `chat_id`）。两路都要跑完再合并：总共 0 个是 `target_not_found`；恰好 1 个才发送（人用 `receive_id_type=open_id`，群用 `chat_id`）；大于 1 个（两个群、两个人，或一个群加一个同名人）都是 `target_ambiguous`。不能先命中一路就停，从而漏掉另一路的歧义。
 
@@ -137,4 +137,4 @@ MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会
 
 已知会话在入站时写入耐久表，不依赖 15 分钟过期的 capability：单聊记下 `(binding_id, sender_open_id, chat_id, display_name)`，群在机器人已收到该群 @（因而已在群内）时记下 `(binding_id, chat_id, 显示名)`。飞书入站事件常常不含显示名；没有名字的已知会话仍可在「唯一可发目标」时省略 `target` 发送。白名单写在绑定配置的 `direct_allowlist` 里，别名对应的 ID 只能通过环境变量名引入（`open_id_env` / `chat_id_env`），不能把原始 ID 写进绑定文档，也不能由 MCP 调用方写入。现网如果还没有白名单项，解析按空白名单处理。
 
-出站只受四个运营开关约束，不再看 `RELAY_LIVE_UNTIL_MS`（缺值、过期或写成 2100 都不会关窗）。另外每绑定每小时最多 10 条主动发送，并遵守官方同一用户 5 QPS。MCP bearer 不能证明是哪个 Grok Bot 在调用，所以目标解析必须在服务端完成，范围锁在 `pilot-jiang-sicheng`。生产 v38 已含按名查通讯录与按已加入群名解析。从飞书当前对话向另一会话主动发信的规则尚未部署；离线测试通过不等于飞书可见验收。
+出站只受四个运营开关约束，不再看 `RELAY_LIVE_UNTIL_MS`（缺值、过期或写成 2100 都不会关窗）。另外每绑定每小时最多 10 条主动发送，并遵守官方同一用户 5 QPS。主动发送使用 MCP 鉴权得到的那条绑定，目标解析仍只在服务端完成。现有共用 `RELAY_MCP_HTTP_BEARER` 只代表 `pilot-jiang-sicheng`。其他绑定的凭证在 `binding_settings.mcp_http_bearer`。从飞书当前对话向另一会话主动发信时，省略 `target` 或唯一命中当前入站对话会返回 `use_feishu_send_reply`；唯一命中另一个人或另一个群则允许发出，且不消费当前 capability。生产 v38 已含按名查通讯录与按已加入群名解析。离线测试通过不等于飞书可见验收。

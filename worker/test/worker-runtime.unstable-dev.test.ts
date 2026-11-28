@@ -54,11 +54,15 @@ describe("worker runtime (unstable_dev + D1)", () => {
     const health = await worker.fetch(`${workerOrigin(worker)}/healthz`);
     const healthJson = (await health.json()) as {
       feishu_crypto_ingress: { status: string; live_feishu_verified: boolean; blockers: string[] };
+      feishu_bindings: Array<{ binding_id: string; feishu_crypto_ingress: { status: string } }>;
     };
     expect(healthJson.feishu_crypto_ingress.status).toBe("fail_closed");
     expect(healthJson.feishu_crypto_ingress.live_feishu_verified).toBe(false);
     expect(healthJson.feishu_crypto_ingress.blockers).toContain("PILOT_FEISHU_ENCRYPT_KEY");
     expect(healthJson.feishu_crypto_ingress.blockers).toContain("PILOT_FEISHU_VERIFICATION_TOKEN");
+    expect(healthJson.feishu_bindings).toHaveLength(1);
+    expect(healthJson.feishu_bindings[0]?.binding_id).toBe("pilot-jiang-sicheng");
+    expect(healthJson.feishu_bindings[0]?.feishu_crypto_ingress.status).toBe("fail_closed");
 
     const res = await worker.fetch(`${workerOrigin(worker)}/feishu/pilot-jiang-sicheng/events`, { method: "POST" });
     expect(res.status).toBe(503);
