@@ -80,6 +80,46 @@ export async function loadGroupMentionContext(
   return result;
 }
 
+export type DirectReplyContext = {
+  replied_to?: GroupContextLine;
+  error?: GroupHistoryPublicError;
+};
+
+/**
+ * P2P quote-reply only. Fetches the parent message by id.
+ * Does not list chat history and does not fill group_recent.
+ * A deleted parent is omitted, matching the group path.
+ */
+export async function loadDirectReplyContext(
+  binding: BindingConfig,
+  parsed: ParsedFeishuMessage,
+  deps: GroupHistoryDeps = {}
+): Promise<DirectReplyContext> {
+  if (parsed.chatKind !== "p2p") return {};
+  if (!parsed.parentId || !MESSAGE_ID_RE.test(parsed.parentId) || parsed.parentId === parsed.messageId) {
+    return {};
+  }
+
+  const origin = feishuOrigin(binding.feishuDomain);
+  const secret = binding.feishuAppSecret?.trim() ?? "";
+  if (!origin || !APP_ID_RE.test(binding.feishuAppId) || secret.length < 8) {
+    return { error: "feishu_group_history_unavailable" };
+  }
+
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const token = await fetchTenantToken(fetchImpl, origin, binding.feishuAppId, secret, deps.tokenTimeoutMs ?? 4_000);
+  if (!token.ok) return { error: "feishu_group_history_unavailable" };
+
+  const parent = await getMessage(fetchImpl, origin, token.token, parsed.parentId, deps.requestTimeoutMs ?? 8_000);
+  if (!parent.ok) {
+    if (parent.deleted) return {};
+    return { error: parent.error };
+  }
+  if (parent.item.deleted) return {};
+  const line = toContextLine(parent.item, parsed, deps.botOpenId, REPLIED_TO_MAX_CHARS);
+  return line ? { replied_to: line } : {};
+}
+
 type RawHistoryMessage = {
   messageId: string;
   deleted: boolean;
@@ -119,7 +159,7 @@ async function getMessage(
   token: string,
   messageId: string,
   timeoutMs: number
-): Promise<{ ok: true; item: RawHistoryMessage } | { ok: false; error: GroupHistoryPublicError }> {
+): Promise<{ ok: true; item: RawHistoryMessage } | { ok: false; error: GroupHistoryPublicError; deleted?: boolean }> {
   const result = await historyGet(
     fetchImpl,
     origin,
@@ -141,7 +181,7 @@ async function historyGet(
   token: string,
   path: string,
   timeoutMs: number
-): Promise<{ ok: true; data?: unknown } | { ok: false; error: GroupHistoryPublicError }> {
+): Promise<{ ok: true; data?: unknown } | { ok: false; error: GroupHistoryPublicError; deleted?: boolean }> {
   let response: Response;
   try {
     response = await fetchWithTimeout(
@@ -168,6 +208,8 @@ async function historyGet(
     return { ok: false, error: "feishu_group_history_unavailable" };
   }
   if (isPermissionCode(payload.code)) return { ok: false, error: "feishu_group_history_permission" };
+  // 230110: the message was deleted and cannot be read. Callers that only need the body skip it.
+  if (payload.code === 230110) return { ok: false, error: "feishu_group_history_unavailable", deleted: true };
   if (payload.code !== 0) return { ok: false, error: "feishu_group_history_unavailable" };
   return { ok: true, data: payload.data };
 }

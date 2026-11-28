@@ -75,7 +75,10 @@ export type GrokWebhookDispatchBody = {
     prior_turns?: string[];
     /** Temporary group context for this @ mention only. Not prior_turns and not stored. */
     group_recent?: Array<{ speaker: string; text: string }>;
-    /** The message this @ reply was pointing at, if parent_id was present. */
+    /**
+     * The message this inbound was quoting, when parent_id was present.
+     * Group @ and p2p quote-reply. Not prior_turns and not stored.
+     */
     replied_to?: { speaker: string; text: string };
     /** Redacted reason when group history could not be loaded. Ingress still proceeds. */
     group_history_error?: "feishu_group_history_permission" | "feishu_group_history_unavailable";
