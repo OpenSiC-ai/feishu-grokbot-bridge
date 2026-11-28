@@ -4,6 +4,7 @@ import {
   PRIOR_SUMMARY_MAX_CHARS,
   PRIOR_TURNS_MAX_CHARS,
   PRIOR_TURNS_MAX_COUNT,
+  SKIP_IF_NO_REPLY,
   boundDispatchHistory,
   buildGrokDispatchBody,
 } from "../src/grok/dispatch-body";
@@ -36,16 +37,39 @@ function assertGatesPrecedeHistory(raw: string) {
   const historyAt = raw.indexOf('"prior_turns"');
   expect(capabilityAt).toBeGreaterThanOrEqual(0);
   expect(correlationAt).toBeGreaterThanOrEqual(0);
+  expect(capabilityAt).toBeLessThan(correlationAt);
   expect(historyAt).toBeGreaterThan(capabilityAt);
   expect(historyAt).toBeGreaterThan(correlationAt);
+}
+
+function assertSkipHint(raw: string) {
+  const parsed = JSON.parse(raw) as {
+    skip_if_no_reply: string;
+    message: { text: string };
+  };
+  const keys = Object.keys(JSON.parse(raw) as Record<string, unknown>);
+  expect(keys.slice(0, 2)).toEqual(["relay_capability", "correlation_id"]);
+  expect(keys.indexOf("skip_if_no_reply")).toBe(keys.indexOf("event") + 1);
+  expect(keys.indexOf("skip_if_no_reply")).toBeLessThan(keys.indexOf("message"));
+  expect(parsed.skip_if_no_reply).toBe(SKIP_IF_NO_REPLY);
+  expect(parsed.message.text).not.toContain(SKIP_IF_NO_REPLY);
+  expect(raw.indexOf('"skip_if_no_reply"')).toBeGreaterThan(raw.indexOf(`"correlation_id":"${CORRELATION}"`));
+  expect(raw.indexOf('"skip_if_no_reply"')).toBeLessThan(raw.indexOf('"message"'));
 }
 
 describe("dispatch body order and history budget", () => {
   it("puts gate fields before prior_turns in the serialized JSON", () => {
     const raw = JSON.stringify(body(["user:上一句", "assistant:上一答"]));
     assertGatesPrecedeHistory(raw);
+    assertSkipHint(raw);
     expect(raw.indexOf('"binding_id"')).toBeLessThan(raw.indexOf('"prior_turns"'));
-    const parsed = JSON.parse(raw) as { message: { prior_turns: string[]; earlier_summary?: string } };
+    expect(raw.indexOf('"skip_if_no_reply"')).toBeLessThan(raw.indexOf('"prior_turns"'));
+    const parsed = JSON.parse(raw) as {
+      skip_if_no_reply: string;
+      message: { text: string; prior_turns: string[]; earlier_summary?: string };
+    };
+    expect(parsed.skip_if_no_reply).toBe(SKIP_IF_NO_REPLY);
+    expect(parsed.message.text).toBe("这一轮");
     expect(parsed.message.prior_turns).toEqual(["user:上一句", "assistant:上一答"]);
     expect(parsed.message.earlier_summary).toBeUndefined();
   });
@@ -67,8 +91,18 @@ describe("dispatch body order and history budget", () => {
     expect(byChars.earlier_summary!.length).toBeLessThanOrEqual(PRIOR_SUMMARY_MAX_CHARS);
     const raw = JSON.stringify(body(turns));
     assertGatesPrecedeHistory(raw);
+    assertSkipHint(raw);
     expect(raw).toContain(CAPABILITY);
     expect(raw).toContain(CORRELATION);
+  });
+
+  it("keeps skip_if_no_reply before message when there is no prior history", () => {
+    const raw = JSON.stringify(body([]));
+    assertSkipHint(raw);
+    const parsed = JSON.parse(raw) as { message: { text: string; prior_turns?: string[] } };
+    expect(parsed.message.text).toBe("这一轮");
+    expect(parsed.message.prior_turns).toBeUndefined();
+    expect(raw.indexOf('"prior_turns"')).toBe(-1);
   });
 
   it("does not alter a short history under the budget", () => {
@@ -114,9 +148,19 @@ describe("dispatch body order and history budget", () => {
       text: "现在",
       mentionedBot: false,
     });
-    const parsed = JSON.parse(raw) as { relay_capability: string; correlation_id: string; message: { prior_turns: string[] } };
+    const parsed = JSON.parse(raw) as {
+      relay_capability: string;
+      correlation_id: string;
+      skip_if_no_reply: string;
+      message: { text: string; prior_turns: string[] };
+    };
     expect(raw.indexOf(`"relay_capability":"${parsed.relay_capability}"`)).toBeLessThan(raw.indexOf('"prior_turns"'));
     expect(raw.indexOf(`"correlation_id":"${parsed.correlation_id}"`)).toBeLessThan(raw.indexOf('"prior_turns"'));
+    expect(raw.indexOf('"skip_if_no_reply"')).toBeGreaterThan(raw.indexOf(`"correlation_id":"${parsed.correlation_id}"`));
+    expect(raw.indexOf('"skip_if_no_reply"')).toBeLessThan(raw.indexOf('"prior_turns"'));
+    expect(parsed.skip_if_no_reply).toBe(SKIP_IF_NO_REPLY);
+    expect(parsed.message.text).toBe("现在");
+    expect(parsed.message.text).not.toContain(SKIP_IF_NO_REPLY);
     expect(parsed.message.prior_turns).toEqual(["user:早"]);
   });
 });
