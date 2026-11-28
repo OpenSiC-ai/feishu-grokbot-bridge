@@ -55,8 +55,8 @@ mcp:
   path: /mcp
   bearer_secret_name: RELAY_MCP_HTTP_BEARER
   tool: feishu_send_reply
-  # 另有 feishu_send_direct。主动发信用调用方绑定；交叉会话守卫已在代码里。群 @ 临时近期上下文尚未部署，见 docs/STAGE_FEISHU_CHAT_ZH.md
-  # 蒋思橙的 Bearer 仍是 RELAY_MCP_HTTP_BEARER。其他绑定的 MCP Bearer 在 binding_settings.mcp_http_bearer，URL 仍是 /mcp。
+  # 另有 feishu_send_direct。主动发信在参数 mcp_bearer 里带调用方自己的 MCP Bearer；省略才沿用请求头。交叉会话守卫已在代码里。群 @ 临时近期上下文尚未部署，见 docs/STAGE_FEISHU_CHAT_ZH.md
+  # 蒋思橙的 Bearer 仍是 RELAY_MCP_HTTP_BEARER。其他绑定的 MCP Bearer 在 binding_settings.mcp_http_bearer，URL 仍是 /mcp。钥匙只放在对应 Bot 自己的记忆或私聊，不要写进仓库。
 ```
 
 ## 字段怎么用

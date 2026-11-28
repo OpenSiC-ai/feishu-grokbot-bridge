@@ -13,7 +13,7 @@ import { isFeishuContactLookupUrl } from "../src/feishu/contact-lookup";
 import { isFeishuJoinedChatListUrl } from "../src/feishu/joined-chat-lookup";
 import { describeFeishuBindings } from "../src/feishu/readiness";
 import worker from "../src/index";
-import { resolveMcpCaller } from "../src/http/auth";
+import { INVALID_MCP_BEARER, resolveDirectSendCaller, resolveMcpCaller } from "../src/http/auth";
 import { forbiddenDirectCallerFields } from "../src/relay/direct-target";
 import { RelayOrchestrator } from "../src/relay/orchestrator";
 import { insertPlainBinding } from "../src/store/binding-settings";
@@ -218,12 +218,36 @@ describe("per-binding MCP bearer", () => {
     expect(stage).not.toContain("范围锁在");
     expect(stage).toContain("use_feishu_send_reply");
     expect(stage).toContain("mcp_http_bearer");
+    expect(stage).toContain("mcp_bearer");
+    expect(stage).toContain("只填自己的钥匙");
+    expect(stage).toContain("invalid_mcp_bearer");
+    expect(stage).toContain("私聊");
+    expect(doc).toContain("mcp_bearer");
+    expect(doc).toContain("记忆");
+    expect(doc).toContain("私聊");
+    expect(doc).toContain("invalid_mcp_bearer");
+    const connector = readFileSync(new URL("../../connector/README_ZH.md", import.meta.url), "utf8");
+    expect(connector).toContain("mcp_bearer");
+    expect(connector).toContain("只填自己的钥匙");
+    expect(connector).not.toContain(WU_BEARER);
+    expect(connector).not.toContain(SHARED);
     const tool = readFileSync(new URL("../src/mcp/create-mcp-server.ts", import.meta.url), "utf8");
     expect(tool).not.toContain("尚未部署");
     expect(tool).not.toContain("当前试点绑定");
-    expect(tool).toContain("bindingId: callerBindingId");
+    expect(tool).toContain("headerBindingId: callerBindingId");
+    expect(tool).toContain("resolveDirectSendCaller");
+    const replyAt = tool.indexOf('server.registerTool(\n    "feishu_send_reply"');
+    const skipAt = tool.indexOf('server.registerTool(\n    "feishu_skip_reply"');
+    const directAt = tool.indexOf('server.registerTool(\n    "feishu_send_direct"');
+    expect(replyAt).toBeGreaterThan(0);
+    expect(skipAt).toBeGreaterThan(replyAt);
+    expect(directAt).toBeGreaterThan(skipAt);
+    expect(tool.slice(replyAt, skipAt)).not.toContain("resolveDirectSendCaller");
+    expect(tool.slice(replyAt, skipAt)).not.toContain("mcp_bearer");
+    expect(tool.slice(skipAt, directAt)).not.toContain("mcp_bearer");
+    expect(tool.slice(directAt)).toContain("mcp_bearer");
     const index = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
-    expect(index).toContain("buildMcpServer(orchestrator, caller.bindingId)");
+    expect(index).toContain("buildMcpServer(orchestrator, caller.bindingId, config)");
     expect(index).not.toContain("PILOT_DIRECT_BINDING_ID");
     expect(readFileSync(new URL("../src/relay/orchestrator.ts", import.meta.url), "utf8")).not.toContain("PILOT_DIRECT_BINDING_ID");
     const toml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
@@ -632,7 +656,203 @@ describe("per-binding MCP bearer", () => {
     expect(rejected.stderr).not.toContain(WU_BEARER);
     expect(rejected.stdout).not.toContain(WU_BEARER);
   });
+
+  it("selects feishu_send_direct from the body bearer and fail-closes a bad one", async () => {
+    const jiang = binding({
+      bindingId: "pilot-jiang-sicheng",
+      feishuAppId: JIANG_APP,
+      feishuAppSecret: JIANG_SECRET,
+    });
+    const wu = binding({
+      bindingId: "pilot-wu-sichun",
+      feishuAppId: WU_APP,
+      feishuAppSecret: WU_SECRET,
+      mcpHttpBearer: WU_BEARER,
+    });
+    const anyBot = binding({
+      bindingId: "pilot-any-bot",
+      feishuAppId: ANY_APP,
+      feishuAppSecret: ANY_SECRET,
+      mcpHttpBearer: ANY_BEARER,
+    });
+    const config = liveConfig([jiang, wu, anyBot]);
+    expect(resolveDirectSendCaller({ headerBindingId: "pilot-wu-sichun", bodyBearer: undefined, config })).toEqual({
+      ok: true,
+      bindingId: "pilot-wu-sichun",
+    });
+    expect(resolveDirectSendCaller({ headerBindingId: "pilot-wu-sichun", bodyBearer: SHARED, config })).toEqual({
+      ok: true,
+      bindingId: "pilot-jiang-sicheng",
+    });
+    expect(resolveDirectSendCaller({ headerBindingId: "pilot-jiang-sicheng", bodyBearer: `  ${WU_BEARER}  `, config })).toEqual({
+      ok: true,
+      bindingId: "pilot-wu-sichun",
+    });
+    for (const bodyBearer of ["", "   ", "short-bearer", "Bearer " + WU_BEARER, JIANG_APP, "pilot-wu-sichun", ANY_SECRET, null]) {
+      expect(resolveDirectSendCaller({ headerBindingId: "pilot-jiang-sicheng", bodyBearer, config })).toEqual({
+        ok: false,
+        error: INVALID_MCP_BEARER,
+      });
+    }
+    const duplicated = liveConfig([jiang, wu, binding({ ...anyBot, mcpHttpBearer: WU_BEARER })]);
+    expect(resolveDirectSendCaller({ headerBindingId: "pilot-jiang-sicheng", bodyBearer: WU_BEARER, config: duplicated })).toEqual({
+      ok: false,
+      error: INVALID_MCP_BEARER,
+    });
+    const copied = liveConfig([jiang, binding({ ...wu, mcpHttpBearer: SHARED })]);
+    expect(resolveDirectSendCaller({ headerBindingId: "pilot-wu-sichun", bodyBearer: SHARED, config: copied })).toEqual({
+      ok: true,
+      bindingId: "pilot-jiang-sicheng",
+    });
+    expect(resolveMcpCaller(request("short-bearer"), liveConfig([jiang, binding({ ...wu, mcpHttpBearer: "short-bearer" })]))).toBeUndefined();
+    const renamed = liveConfig([
+      binding({ bindingId: "pilot-renamed", feishuAppId: ANY_APP, feishuAppSecret: ANY_SECRET, mcpHttpBearer: ANY_BEARER }),
+    ]);
+    const sharedOnRenamed = resolveDirectSendCaller({ headerBindingId: "pilot-renamed", bodyBearer: SHARED, config: renamed });
+    expect(sharedOnRenamed).toEqual({ ok: true, bindingId: "pilot-jiang-sicheng" });
+    const missing = new RelayOrchestrator({ config: renamed, store: new MemoryRelayStore(), now: () => 5_000 });
+    expect(
+      await missing.completeFeishuDirect({
+        bindingId: sharedOnRenamed.ok ? sharedOnRenamed.bindingId : "pilot-renamed",
+        text: "不该发给改名后的绑定",
+        idempotencyKey: "body-shared-missing-jiang",
+      })
+    ).toEqual({ ok: false, error: "binding_not_found" });
+
+    const { relay, raw } = openDb("mcp");
+    expect((await insertPlainBinding(relay, wuRow, { appSecret: WU_SECRET }, 10)).ok).toBe(true);
+    raw.exec(renderMcpBearerUpdateSql("pilot-wu-sichun", WU_BEARER, 11));
+    const env = pilotEnv(relay);
+    const loaded = await loadRelayConfig(env);
+    expect(loaded.bindings[0]?.mcpHttpBearer).toBeUndefined();
+    expect(loaded.bindings[1]?.mcpHttpBearer).toBe(WU_BEARER);
+
+    const directSeen: string[] = [];
+    const replySeen: string[] = [];
+    const skipSeen: string[] = [];
+    vi.spyOn(RelayOrchestrator.prototype, "completeFeishuDirect").mockImplementation(async (args) => {
+      directSeen.push(args.bindingId);
+      return { ok: true, dryRun: true };
+    });
+    vi.spyOn(RelayOrchestrator.prototype, "completeFeishuReply").mockImplementation(async (args) => {
+      replySeen.push(args.capabilityToken);
+      return { ok: true, dryRun: true };
+    });
+    vi.spyOn(RelayOrchestrator.prototype, "declineFeishuReply").mockImplementation(async (args) => {
+      skipSeen.push(args.capabilityToken);
+      return { ok: true, dryRun: true };
+    });
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line) => {
+      logs.push(String(line));
+    });
+    vi.spyOn(console, "error").mockImplementation((line) => {
+      logs.push(String(line));
+    });
+
+    const denied = await worker.fetch(
+      new Request("https://relay.example/mcp", {
+        method: "POST",
+        headers: { authorization: "Bearer not-a-real-bearer", "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "feishu_send_direct", arguments: { text: "进不了门", idempotency_key: "denied", mcp_bearer: WU_BEARER } },
+        }),
+      }),
+      env,
+      executionContext()
+    );
+    expect(denied.status).toBe(401);
+    expect(await denied.text()).toBe('{"error":"unauthorized"}');
+
+    const headerWu = await connect(env, WU_BEARER);
+    const tools = await headerWu.listTools();
+    const direct = tools.tools.find((tool) => tool.name === "feishu_send_direct");
+    const replyTool = tools.tools.find((tool) => tool.name === "feishu_send_reply");
+    const skipTool = tools.tools.find((tool) => tool.name === "feishu_skip_reply");
+    expect(direct?.description).toContain("只填自己的钥匙");
+    expect(direct?.description).toContain("pilot-jiang-sicheng");
+    expect(JSON.stringify(direct?.inputSchema)).toContain("mcp_bearer");
+    expect(JSON.stringify(replyTool?.inputSchema)).not.toContain("mcp_bearer");
+    expect(JSON.stringify(skipTool?.inputSchema)).not.toContain("mcp_bearer");
+
+    const asJiang = await headerWu.callTool({
+      name: "feishu_send_direct",
+      arguments: { text: "按请求体认蒋", idempotency_key: "body-shared", mcp_bearer: SHARED },
+    });
+    expect(directSeen).toEqual(["pilot-jiang-sicheng"]);
+    expect(toolText(asJiang)).not.toContain(SHARED);
+    expect(toolText(asJiang)).not.toContain(WU_BEARER);
+
+    directSeen.length = 0;
+    const fallback = await headerWu.callTool({
+      name: "feishu_send_direct",
+      arguments: { text: "沿用请求头", idempotency_key: "header-wu" },
+    });
+    expect(directSeen).toEqual(["pilot-wu-sichun"]);
+    expect(toolText(fallback)).not.toContain(WU_BEARER);
+
+    directSeen.length = 0;
+    const bad = await headerWu.callTool({
+      name: "feishu_send_direct",
+      arguments: { text: "无效钥匙", idempotency_key: "body-bad", mcp_bearer: "fixture-unknown-bearer-32" },
+    });
+    expect(bad.isError).toBe(true);
+    expect(directSeen).toEqual([]);
+    expect(toolText(bad)).toBe(JSON.stringify({ ok: false, error: INVALID_MCP_BEARER }));
+    expect(toolText(bad)).not.toContain("fixture-unknown-bearer-32");
+
+    const empty = await headerWu.callTool({
+      name: "feishu_send_direct",
+      arguments: { text: "空钥匙", idempotency_key: "body-empty", mcp_bearer: "" },
+    });
+    expect(toolText(empty)).toBe(JSON.stringify({ ok: false, error: INVALID_MCP_BEARER }));
+    expect(directSeen).toEqual([]);
+
+    const spoof = await headerWu.callTool({
+      name: "feishu_send_direct",
+      arguments: { text: "自报绑定", idempotency_key: "body-spoof", mcp_bearer: WU_BEARER, binding_id: "pilot-jiang-sicheng" },
+    });
+    expect(directSeen).toEqual([]);
+    expect(toolText(spoof)).not.toContain(WU_BEARER);
+    await headerWu.close();
+
+    directSeen.length = 0;
+    const headerJiang = await connect(env, SHARED);
+    const asWu = await headerJiang.callTool({
+      name: "feishu_send_direct",
+      arguments: { text: "按请求体认吴", idempotency_key: "body-wu", mcp_bearer: WU_BEARER },
+    });
+    expect(directSeen).toEqual(["pilot-wu-sichun"]);
+    expect(toolText(asWu)).not.toContain(WU_BEARER);
+    expect(toolText(asWu)).not.toContain(SHARED);
+
+    const reply = await headerJiang.callTool({
+      name: "feishu_send_reply",
+      arguments: { relay_capability: "rcap_fixture_reply_token", text: "仍按 capability", mcp_bearer: WU_BEARER },
+    });
+    expect(replySeen).toEqual(["rcap_fixture_reply_token"]);
+    expect(toolText(reply)).not.toContain(WU_BEARER);
+    const skip = await headerJiang.callTool({
+      name: "feishu_skip_reply",
+      arguments: { relay_capability: "rcap_fixture_skip_token" },
+    });
+    expect(skipSeen).toEqual(["rcap_fixture_skip_token"]);
+    expect(skip.isError).not.toBe(true);
+    await headerJiang.close();
+
+    expect(logs.join("\n")).not.toContain(WU_BEARER);
+    expect(logs.join("\n")).not.toContain(SHARED);
+    expect(safeJsonForLog({ mcp_bearer: WU_BEARER })).not.toContain(WU_BEARER);
+  });
 });
+
+function toolText(result: { content?: Array<{ type: string; text?: string }> }): string {
+  const block = result.content?.find((item) => item.type === "text");
+  return block?.type === "text" ? block.text ?? "" : "";
+}
 
 async function connect(env: Env, bearer: string): Promise<Client> {
   const previous = globalThis.fetch;

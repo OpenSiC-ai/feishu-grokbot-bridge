@@ -30,7 +30,7 @@ export const FORBIDDEN_DIRECT_RECIPIENT_KEYS = [
   "receive_id_type",
 ] as const;
 
-/** Caller-supplied identity. Direct send takes the binding from MCP auth, never from these fields. */
+/** Caller-supplied identity. Direct send takes the binding from the MCP bearer, never from these fields. */
 export const FORBIDDEN_DIRECT_CALLER_KEYS = ["binding_id", "binding", "grok_bot_id", "bot"] as const;
 
 const RAW_ID_RE = /^(ou_|oc_|om_|on_|cli_|ud_)[A-Za-z0-9_-]{3,}$/i;

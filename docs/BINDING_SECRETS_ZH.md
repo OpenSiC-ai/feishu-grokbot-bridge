@@ -115,4 +115,14 @@ unset BINDING_MCP_HTTP_BEARER
 
 切流时把那一条 `UPDATE` 作为一次 query API 调用。可以丢掉以 `--` 开头的注释。Bearer 至少 16 个字符，不能含控制字符，也不能和其他行重复。Grok 连接器的 Server URL 仍是 `https://<worker-host>/mcp`，Bearer 填这一列的值。共用的 `RELAY_MCP_HTTP_BEARER` 仍然只代表蒋思橙。
 
+## 主动发信怎么出示这把钥匙
+
+Grok 的自定义 MCP 连接器是账号级共用的。所有 Bot 调用 `/mcp` 时，请求头 `Authorization` 往往是同一串 Bearer。这串头仍然要能通过现有 MCP 鉴权，否则进不了工具。它不能再单独决定 `feishu_send_direct` 用哪一个飞书应用。
+
+主动发信应在工具参数 `mcp_bearer` 里提交调用方自己的 MCP Bearer。只填自己的钥匙，不要复述，不要填别人的，不要加 `Bearer` 前缀。比较前去掉首尾空白。与 `RELAY_MCP_HTTP_BEARER` 相等则认为是蒋思橙 `pilot-jiang-sicheng`；否则按上面的规则精确匹配 `binding_settings.mcp_http_bearer`，命中后用该绑定的飞书应用发信，不再用请求头里那把钥匙选应用。省略 `mcp_bearer` 时才沿用请求头里的钥匙。填了但为空、短于 16 个字符、对不上任何绑定或同时命中多条时，这次失败关闭，错误码 `invalid_mcp_bearer`，不会退回请求头身份，响应里也不回显钥匙。不要用名字、Bot id、飞书 app id、app secret 或昵称认人。
+
+`feishu_send_reply` 和 `feishu_skip_reply` 仍然只认 `relay_capability`，不看 `mcp_bearer`。
+
+这把钥匙只保存在对应 Bot 自己的记忆或私聊里。不要写进仓库、连接器 JSON、日志、工单或 PR。蒋思橙的钥匙仍是 Worker Secret `RELAY_MCP_HTTP_BEARER`，不要为了这次认人把她迁进 `mcp_http_bearer` 列。
+
 `GET /healthz` 的 `feishu_bindings` 按已加载绑定列出各自的入站就绪和 `feishu_app_secret_present`。顶层 `feishu_crypto_ingress` 仍是加载顺序里的第一份。响应里没有密钥、token 或 open_id 全文。

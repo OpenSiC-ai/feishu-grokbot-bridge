@@ -4,7 +4,7 @@
 
 ## 一对现有 Grok Bot
 
-一个 `binding_id` 对一个已经存在的 Grok Bot 例程，再对一个飞书应用。Worker 把飞书消息 POST 到该例程的 webhook，MCP 工具 `feishu_send_reply` 收 `relay_capability` 和 `text`，也可以带 Markdown 和 `images`。不能改传 `chat_id`、`open_id` 或 `bot_id`。另外有 `feishu_send_direct`（主动发送，只认显示名或别名，不消费 capability；此版本已含按显示名查通讯录与按已加入群名解析。从飞书当前对话向另一会话主动发信时，省略 target 或命中当前对话会返回 `use_feishu_send_reply`，命中另一个人或群则允许发出；主动发信用 MCP 鉴权得到的那条绑定，见 `docs/STAGE_FEISHU_CHAT_ZH.md`）。群里 @ 到机器人时，仓库里另有尚未部署的本轮临时群上下文（`message.group_recent` / `message.replied_to`），不写入长期 `prior_turns`，也不订阅群全量消息，见 `docs/STAGE_FEISHU_CHAT_ZH.md`。这里不调用 xAI 模型 API。上下文是 Worker 按 binding、会话、线程根消息和发送人分开保存的历史，随 webhook 交给既有例程。
+一个 `binding_id` 对一个已经存在的 Grok Bot 例程，再对一个飞书应用。Worker 把飞书消息 POST 到该例程的 webhook，MCP 工具 `feishu_send_reply` 收 `relay_capability` 和 `text`，也可以带 Markdown 和 `images`。不能改传 `chat_id`、`open_id` 或 `bot_id`。另外有 `feishu_send_direct`（主动发送，只认显示名或别名，不消费 capability；此版本已含按显示名查通讯录与按已加入群名解析。从飞书当前对话向另一会话主动发信时，省略 target 或命中当前对话会返回 `use_feishu_send_reply`，命中另一个人或群则允许发出；主动发信优先用请求体 `mcp_bearer` 里调用方自己的 MCP Bearer 认人，省略时才用请求头，见 `docs/STAGE_FEISHU_CHAT_ZH.md`）。群里 @ 到机器人时，仓库里另有尚未部署的本轮临时群上下文（`message.group_recent` / `message.replied_to`），不写入长期 `prior_turns`，也不订阅群全量消息，见 `docs/STAGE_FEISHU_CHAT_ZH.md`。这里不调用 xAI 模型 API。上下文是 Worker 按 binding、会话、线程根消息和发送人分开保存的历史，随 webhook 交给既有例程。
 
 ## 文件
 
