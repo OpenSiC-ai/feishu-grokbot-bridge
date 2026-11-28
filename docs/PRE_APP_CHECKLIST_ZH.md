@@ -120,6 +120,7 @@ App ID 和 bot open_id 不是 Encrypt Key，可以放在 `[vars]`，但也不要
 - `feishu_crypto_ingress.status` = `configured_unverified`
 - `feishu_crypto_ingress.live_feishu_verified` = false
 - `feishu_crypto_ingress.blockers` = `[]`
+- `feishu_bindings` 按已加载绑定各报一份入站就绪和 `feishu_app_secret_present`。顶层 `feishu_crypto_ingress` 仍是第一份（现网加载顺序下是蒋思橙），不能用它判断其他绑定。响应里没有密钥、token 或 open_id 全文。
 - `masterDryRun` = true
 - `feishu_egress_live` = false
 - `grok_dispatch_live` = false

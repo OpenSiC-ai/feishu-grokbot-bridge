@@ -3,6 +3,7 @@ import type { BindingConfig } from "../config";
 import { safeJsonForLog } from "../lib/redact";
 import {
   PLAIN_SECRET_COLUMNS,
+  normalizeMcpBearer,
   normalizePlainSecrets,
   plainSecretsFromRow,
   type PlainSecretFields,
@@ -25,6 +26,7 @@ const SECRET_VALUE_KEYS = [
   "feishu_app_secret",
   "grok_webhook_bearer",
   "grok_webhook_url",
+  "mcp_http_bearer",
 ];
 
 const ALLOWED_KEYS = new Set([
@@ -298,6 +300,13 @@ const SELECT_SETTINGS_WITH_SECRETS = `SELECT binding_id, grok_bot_id, feishu_app
   app_secret, encrypt_key, verification_token, grok_webhook_url, grok_webhook_bearer
   FROM binding_settings ORDER BY binding_id ASC`;
 
+const SELECT_SETTINGS_WITH_MCP = `SELECT binding_id, grok_bot_id, feishu_app_id, feishu_domain, bot_open_id,
+  app_secret_env, encrypt_key_env, verification_token_env,
+  grok_webhook_url_env, grok_webhook_bearer_env, group_response,
+  app_secret, encrypt_key, verification_token, grok_webhook_url, grok_webhook_bearer,
+  mcp_http_bearer
+  FROM binding_settings ORDER BY binding_id ASC`;
+
 export async function readStoredBindings(
   db: D1Database,
   env: Record<string, string | undefined>
@@ -311,6 +320,7 @@ export async function readStoredBindings(
   const stored: StoredBindingSetting[] = [];
   for (const item of results) {
     const row = withoutNulls(item);
+    const mcpHttpBearer = takeMcpBearer(row);
     const plain = plainSecretsFromRow(row);
     for (const column of PLAIN_SECRET_COLUMNS) delete row[column];
     const setting = parseBindingSetting(row);
@@ -322,7 +332,7 @@ export async function readStoredBindings(
       const binding = hasPlainSecret(plain.secrets)
         ? bindingFromPlain(setting.setting, plain.secrets)
         : bindingWithoutSecrets(setting.setting);
-      stored.push({ binding, groupResponse: setting.setting.groupResponse });
+      stored.push({ binding: withMcpBearer(binding, mcpHttpBearer), groupResponse: setting.setting.groupResponse });
       continue;
     }
     const binding = bindingFromSetting(setting.setting, env);
@@ -330,29 +340,36 @@ export async function readStoredBindings(
       console.log(safeJsonForLog({ msg: "binding_settings", action: "row_rejected" }));
       continue;
     }
-    stored.push({ binding, groupResponse: setting.setting.groupResponse });
+    stored.push({ binding: withMcpBearer(binding, mcpHttpBearer), groupResponse: setting.setting.groupResponse });
   }
   return stored;
 }
 
 /** null means the settings table is missing or unreadable. Callers keep the env binding list. */
 async function readSettingRows(db: D1Database): Promise<unknown[] | null> {
-  try {
-    const query = await db.prepare(SELECT_SETTINGS_WITH_SECRETS).all();
-    return query.results ?? [];
-  } catch (error) {
-    if (!missingColumn(error)) {
+  const queries = [SELECT_SETTINGS_WITH_MCP, SELECT_SETTINGS_WITH_SECRETS, SELECT_SETTINGS];
+  for (let i = 0; i < queries.length; i += 1) {
+    try {
+      const query = await db.prepare(queries[i]!).all();
+      return query.results ?? [];
+    } catch (error) {
+      if (missingColumn(error) && i < queries.length - 1) continue;
       if (!missingTable(error)) console.log(safeJsonForLog({ msg: "binding_settings", action: "read_failed" }));
       return null;
     }
   }
-  try {
-    const query = await db.prepare(SELECT_SETTINGS).all();
-    return query.results ?? [];
-  } catch (error) {
-    if (!missingTable(error)) console.log(safeJsonForLog({ msg: "binding_settings", action: "read_failed" }));
-    return null;
-  }
+  return null;
+}
+
+function takeMcpBearer(row: Record<string, unknown>): string | undefined {
+  const bearer = normalizeMcpBearer(row.mcp_http_bearer);
+  delete row.mcp_http_bearer;
+  return bearer;
+}
+
+function withMcpBearer(binding: BindingConfig, mcpHttpBearer: string | undefined): BindingConfig {
+  if (!mcpHttpBearer) return binding;
+  return { ...binding, mcpHttpBearer };
 }
 
 function hasPlainSecret(secrets: PlainSecretFields): boolean {

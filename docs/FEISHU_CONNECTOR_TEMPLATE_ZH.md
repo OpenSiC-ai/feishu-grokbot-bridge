@@ -55,7 +55,8 @@ mcp:
   path: /mcp
   bearer_secret_name: RELAY_MCP_HTTP_BEARER
   tool: feishu_send_reply
-  # 另有 feishu_send_direct；按名解析已在此版本。从当前飞书对话向另一会话主动发信的规则、以及群 @ 临时近期上下文均尚未部署，见 docs/STAGE_FEISHU_CHAT_ZH.md
+  # 另有 feishu_send_direct。主动发信用调用方绑定；交叉会话守卫已在代码里。群 @ 临时近期上下文尚未部署，见 docs/STAGE_FEISHU_CHAT_ZH.md
+  # 蒋思橙的 Bearer 仍是 RELAY_MCP_HTTP_BEARER。其他绑定的 MCP Bearer 在 binding_settings.mcp_http_bearer，URL 仍是 /mcp。
 ```
 
 ## 字段怎么用

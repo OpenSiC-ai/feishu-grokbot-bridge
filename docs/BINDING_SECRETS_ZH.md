@@ -80,3 +80,39 @@ unset BINDING_APP_SECRET BINDING_ENCRYPT_KEY BINDING_VERIFICATION_TOKEN \
 飞书事件地址仍在开发者后台填 `https://<worker-host>/feishu/<binding_id>/events`。
 
 这一行缺必要密钥时，只有它自己的事件路由返回 503。蒋思橙在表里没有会被加载的明文密钥时，继续用原来的环境 Secret。
+
+## MCP Bearer 列（0009）
+
+迁移 `worker/migrations/0009_binding_mcp_bearer.sql` 在 `binding_settings` 上增加可空列 `mcp_http_bearer`，并给非空值加唯一索引。这是该绑定调用 `/mcp` 的 Bearer，不是飞书密钥，也不是 Grok webhook Bearer。不要把它写成新的 Worker Secret。不要 `wrangler secret put` 一个新名字。蒋思橙继续只用现有的 `RELAY_MCP_HTTP_BEARER`，不要把那一串抄进这列，也不要改她的 `PILOT_*`。
+
+0009 还没加上这一列时，读取会退回 0008 的明文列。已有连接密钥仍能加载，只是这条绑定还没有自己的 MCP 凭证。列是 NULL 或短于 16 个字符时，不当作凭证。和共用 Bearer 相同的值在鉴权时仍只代表 `pilot-jiang-sicheng`，不会让另一条绑定冒用。
+
+这次没有对生产执行 0009。切流时用 D1 HTTP query API，一次一条语句。不要 `wrangler d1 migrations apply --remote`。
+
+`POST /accounts/{account_id}/d1/database/{database_id}/query`
+
+请求体是 `{ "sql": "<一条语句>" }`。按文件顺序各执行一次：
+
+```sql
+ALTER TABLE binding_settings ADD COLUMN mcp_http_bearer TEXT;
+```
+
+```sql
+CREATE UNIQUE INDEX IF NOT EXISTS idx_binding_settings_mcp_bearer ON binding_settings(mcp_http_bearer);
+```
+
+已有行的新列是 NULL。重复执行 `ALTER` 会因列已存在而失败，不要为了重试去删表。
+
+吴思春 `pilot-wu-sichun` 的行已经在表里。给她配 MCP 凭证是一条 `UPDATE`，不是再插一行，也不要新增 Worker Secret。在 `worker/` 目录把 Bearer 只读进环境变量，不要写在命令参数上。标准输出是一条 `UPDATE`，里面是明文。不要把这段输出提交进仓库，不要贴进日志或工单。用完 `unset`。脚本不连 D1，不部署。
+
+```bash
+cd worker
+read -rs BINDING_MCP_HTTP_BEARER; export BINDING_MCP_HTTP_BEARER
+npm run print-binding-mcp-bearer-sql -- \
+  --binding-id pilot-wu-sichun
+unset BINDING_MCP_HTTP_BEARER
+```
+
+切流时把那一条 `UPDATE` 作为一次 query API 调用。可以丢掉以 `--` 开头的注释。Bearer 至少 16 个字符，不能含控制字符，也不能和其他行重复。Grok 连接器的 Server URL 仍是 `https://<worker-host>/mcp`，Bearer 填这一列的值。共用的 `RELAY_MCP_HTTP_BEARER` 仍然只代表蒋思橙。
+
+`GET /healthz` 的 `feishu_bindings` 按已加载绑定列出各自的入站就绪和 `feishu_app_secret_present`。顶层 `feishu_crypto_ingress` 仍是加载顺序里的第一份。响应里没有密钥、token 或 open_id 全文。

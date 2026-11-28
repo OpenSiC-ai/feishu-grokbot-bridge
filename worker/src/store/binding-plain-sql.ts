@@ -9,6 +9,7 @@ const BOT_OPEN_ID_RE = /^ou_[A-Za-z0-9]{4,64}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OFFICIAL_DOMAINS = new Set(["https://open.feishu.cn", "https://open.larksuite.com"]);
 const MAX_SECRET_CHARS = 4096;
+export const MIN_MCP_BEARER_LENGTH = 16;
 
 export const PLAIN_SECRET_COLUMNS = [
   "app_secret",
@@ -131,10 +132,10 @@ export function renderPlainBindingSql(identity: PlainIdentity, secrets: PlainSec
   ].join("\n");
 }
 
-function cleanSecret(value: unknown): string | undefined {
+function cleanSecret(value: unknown, minLength = 1): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > MAX_SECRET_CHARS) return undefined;
+  if (!trimmed || trimmed.length < minLength || trimmed.length > MAX_SECRET_CHARS) return undefined;
   if (/[\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
   return trimmed;
 }
@@ -150,6 +151,27 @@ function cleanWebhookUrl(value: unknown): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Usable MCP bearer, or undefined when the column is empty or not a credential. */
+export function normalizeMcpBearer(value: unknown): string | undefined {
+  return cleanSecret(value, MIN_MCP_BEARER_LENGTH);
+}
+
+/**
+ * One UPDATE for an existing binding_settings row.
+ * The bearer is a secret. Callers must not commit the returned SQL.
+ */
+export function renderMcpBearerUpdateSql(bindingId: string, bearer: string, nowMs: number): string {
+  if (!BINDING_ID_RE.test(bindingId)) throw new Error("identity_invalid");
+  const cleaned = normalizeMcpBearer(bearer);
+  if (!cleaned) throw new Error("secret_invalid");
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new Error("now_invalid");
+  return [
+    "UPDATE binding_settings",
+    `SET mcp_http_bearer = ${sqlText(cleaned)}, updated_at_ms = ${nowMs}`,
+    `WHERE binding_id = ${sqlText(bindingId)};`,
+  ].join("\n");
 }
 
 function sqlText(value: string | undefined): string {

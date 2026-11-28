@@ -2,10 +2,10 @@ import { createMcpHandler } from "agents/mcp/server";
 import { loadRelayConfig, type RelayConfig } from "./config";
 import type { Env } from "./env";
 import { handleFeishuEventsRequest } from "./feishu/ingress";
-import { describeFeishuIngress } from "./feishu/readiness";
+import { describeFeishuBindings, describeFeishuIngress } from "./feishu/readiness";
 import { feishuEgressLive, grokDispatchLive } from "./lib/egress";
 import { safeJsonForLog } from "./lib/redact";
-import { authorizeBearer, jsonResponse } from "./http/auth";
+import { authorizeBearer, jsonResponse, resolveMcpCaller } from "./http/auth";
 import { buildMcpServer } from "./mcp/create-mcp-server";
 import {
   PILOT_CHAT_PREFIX,
@@ -46,6 +46,7 @@ export default {
         live_window_open: true, // deprecated; time window removed, always true, not a gate
         feishu_crypto_ingress: describeFeishuIngress(config),
         feishu_app_secret_present: Boolean(config.bindings[0]?.feishuAppSecret),
+        feishu_bindings: describeFeishuBindings(config),
         pilot_synthetic_ingress_enabled: config.enablePilotSyntheticIngress,
       });
     }
@@ -147,11 +148,12 @@ export default {
     }
 
     if (url.pathname === "/mcp") {
-      if (!authorizeBearer(request, config.mcpHttpBearer)) {
+      const caller = resolveMcpCaller(request, config);
+      if (!caller) {
         return jsonResponse({ error: "unauthorized" }, 401);
       }
       const orchestrator = createOrchestrator(env, ctx, config);
-      const handler = createMcpHandler(() => buildMcpServer(orchestrator), {
+      const handler = createMcpHandler(() => buildMcpServer(orchestrator, caller.bindingId), {
         route: "/mcp",
         legacy: "stateless",
       });

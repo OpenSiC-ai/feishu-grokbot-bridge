@@ -28,7 +28,6 @@ import {
   DIRECT_SEND_QPS_WINDOW_MS,
   DIRECT_SEND_USER_QPS,
   OPEN_ID_RE,
-  PILOT_DIRECT_BINDING_ID,
   resolveDirectTarget,
   targetIdentity,
   targetMatchesOpenInbound,
@@ -302,6 +301,7 @@ export class RelayOrchestrator {
   }
 
   async completeFeishuDirect(args: {
+    bindingId: string;
     text: string;
     idempotencyKey: string;
     format?: ReplyFormat;
@@ -315,7 +315,7 @@ export class RelayOrchestrator {
     error?: string;
   }> {
     const now = this.nowMs();
-    const binding = this.deps.config.bindings.find((item) => item.bindingId === PILOT_DIRECT_BINDING_ID);
+    const binding = this.deps.config.bindings.find((item) => item.bindingId === args.bindingId);
     if (!binding) return { ok: false, error: "binding_not_found" };
 
     const openInbounds = await this.deps.store.listOpenInboundConversations(binding.bindingId, now);

@@ -13,7 +13,7 @@ npm run dev   # after D1 local + secrets in .dev.vars (gitignored)
 
 ## Trust limits (unchanged from canonical)
 
-- MCP bearer gates network access, **not** which Grok Bot is calling.
+- MCP bearer selects the binding for `feishu_send_direct`. The shared `RELAY_MCP_HTTP_BEARER` is only `pilot-jiang-sicheng`. Other bindings keep their MCP bearer in D1 `binding_settings.mcp_http_bearer` (`migrations/0009_binding_mcp_bearer.sql`, not applied to production by this change). Reply and skip still authorize only with `relay_capability`.
 - `relay_capability` authorizes reply target only (one successful reply per wake, TTL, dedup).
 - Feishu crypto ingress is implemented with WebCrypto (`/feishu/<binding>/events`). Without Encrypt Key, Verification Token, a real `cli_` app id, and bot open_id the route is **503 fail-closed**. It does not report a live Feishu connection.
 - Extra bindings are rows in D1 `binding_settings`. Connection secrets are plaintext columns added by `migrations/0008_binding_plain_secrets.sql` (not applied to production by this change). A stored row uses those columns and does not borrow `PILOT_*`. A row with the columns empty still uses its `*_env` names. `binding_secret_ciphertext` is unused. There is no master key and no per-bot Worker secret. A missing or empty settings table leaves the single `PILOT_*` binding in place. Load order is unchanged. `group_response` is stored and not used as a filter. See `docs/BINDING_SECRETS_ZH.md`.

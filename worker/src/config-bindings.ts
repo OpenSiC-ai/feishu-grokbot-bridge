@@ -5,7 +5,16 @@ const BINDING_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const APP_ID_RE = /^cli_[A-Za-z0-9]{4,64}$/;
 const BOT_OPEN_ID_RE = /^ou_[A-Za-z0-9]{4,64}$/;
 const ENV_NAME_RE = /^[A-Z][A-Z0-9_]{2,64}$/;
-const SECRET_VALUE_KEYS = ["app_secret", "encrypt_key", "verification_token", "webhook_bearer", "webhook_url", "token", "secret"];
+const SECRET_VALUE_KEYS = [
+  "app_secret",
+  "encrypt_key",
+  "verification_token",
+  "webhook_bearer",
+  "webhook_url",
+  "token",
+  "secret",
+  "mcp_http_bearer",
+];
 
 export type ParseBindingsResult =
   | { ok: true; bindings: BindingConfig[] }
