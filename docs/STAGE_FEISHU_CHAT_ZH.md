@@ -45,8 +45,9 @@ Webhook 把 POST 正文和这条例程的 Instruction 交给拥有该例程的 B
 - message.text 是用户这一轮的原话。
 - JSON 开头就是 relay_capability 和 correlation_id。不要等到正文末尾才找它们。
 - message.prior_turns 是这一条飞书会话里最近的原文轮次，形如 user:原文 或 assistant:上一句回复。没有这个字段，就是这条飞书会话的第一轮，或最近原文预算里没有轮次。
+- message.replied_to 只有在这一轮是引用回复、并且被回复的那条还能读到时才出现，形如 {"speaker":"显示名或角色标记","text":"被回复的正文"}。单聊和群里 @ 机器人都可能带上。没有这个字段，就不是引用回复，或那条已经撤回。用户只回「OK」这类短句时，若有 replied_to，按它理解用户在回应哪一句。
 - message.earlier_summary 只有在更早轮次放不进预算时才出现。那是被去掉轮次的短摘录，不是全文，也不是你的原生聊天记录。
-- 回答这一轮时用 message.text、earlier_summary 和 prior_turns。不要把别的飞书会话编进来，也不要声称你看到了原生历史。
+- 回答这一轮时用 message.text、replied_to（若有）、earlier_summary 和 prior_turns。不要把别的飞书会话编进来，也不要声称你看到了原生历史。
 - relay_capability 是这一轮的回复凭证，就在 JSON 开头。
 
 你必须自己调用 MCP 工具 feishu_send_reply：
@@ -95,7 +96,7 @@ message.text 为空时不要调用工具。工具返回失败，或结果不明�
 
 ## 群 @ 时的临时近期上下文（尚未部署）
 
-当群里有人 @ 到机器人时，这一轮派发可以临时拉取该群近期消息，以及入站事件带 `parent_id` 时被回复的那条，作为本轮上下文。单聊不拉。群里没有 @ 到机器人的消息仍是 `group_not_mentioned`，继续丢掉，且不写入 `prior_turns`。不会新增「订阅群内所有消息」事件。
+当群里有人 @ 到机器人时，这一轮派发可以临时拉取该群近期消息，以及入站事件带 `parent_id` 时被回复的那条，作为本轮上下文。单聊不拉群近期历史；单聊引用回复只回传 `message.replied_to`，见「单聊引用回复」。群里没有 @ 到机器人的消息仍是 `group_not_mentioned`，继续丢掉，且不写入 `prior_turns`。不会新增「订阅群内所有消息」事件。
 
 拉取用应用身份 `tenant_access_token`，接口见官方[获取会话历史消息](https://open.feishu.cn/document/server-docs/im-v1/message/list)和[获取指定消息的内容](https://open.feishu.cn/document/server-docs/im-v1/message/get)：
 
@@ -108,6 +109,18 @@ message.text 为空时不要调用工具。工具返回失败，或结果不明�
 权限不足、机器人不在群、或接口失败时，入站仍按原逻辑派发 `message.text` 和 `prior_turns`，并带上可观察的去敏错误 `feishu_group_history_permission` 或 `feishu_group_history_unavailable`。不回传 token、群名单或消息全文日志。
 
 要在飞书里用上这条路径，需要开通并发布：`im:message:readonly`（获取消息）和 `im:message.group_msg`（获取群组中所有消息）。不要开通更宽的、含发送能力的 `im:message`，也不要开批量发送或 `contact:user:search`。本仓库已实现，但尚未部署；离线测试通过不等于飞书可见验收。
+
+## 单聊引用回复（尚未部署）
+
+飞书单聊用引用回复时，入站事件的 `message.parent_id` 指向被回复的那条。解析已经把这个值放进 `parentId`。第一版只在群聊且 @ 到机器人时，才用 `parent_id` 去拉被回复正文。单聊派发因此只有 `message.text` 和 `message.prior_turns`，例程分不出这句是引用回复还是一条新消息。
+
+现在单聊若带上合法的 `parent_id`，并且它不是当前这条自己，会用应用身份再请求一次官方[获取指定消息的内容](https://open.feishu.cn/document/server-docs/im-v1/message/get)：`GET /open-apis/im/v1/messages/{message_id}`。读到的显示名和正文放进本轮派发的 `message.replied_to`（`{ speaker, text }`）。没有 `parent_id` 时不出现该字段，也不发这次请求。
+
+单聊不为这个去拉 `message.group_recent`，也不调用[获取会话历史消息](https://open.feishu.cn/document/server-docs/im-v1/message/list)（不带 `container_id_type=chat` 的列表）。不把原始 `message_id`、`open_id`、`chat_id` 写进 `replied_to`。不写入 `prior_turns`，也不 `appendTurn`。显示名规则与群路径相同：接口返回了名字就用名字；没有名字时用「发送人」「机器人」「群成员·xxxx」，不编造姓名。父消息 `deleted: true`，或获取接口返回 230110（消息已删除）时，跳过，不写 `replied_to`。群路径对 `deleted: true` 同样跳过；群路径在 230110 时仍会带上 `group_history_error`，这次不改群 @ 的这一行为。
+
+权限不足或接口失败时，单聊仍派发 `message.text` 和 `prior_turns`，不写 `replied_to`，也不附带 `group_history_error`（那个字段只表示群历史拉取失败）。不回传 token 或消息全文日志。
+
+要在飞书里读到被回复正文，需要已发布的 `im:message:readonly`（获取单聊、群组消息）。`im:message.p2p_msg:readonly` 只负责接收单聊事件，不够调用这个获取接口。不要为此开通更宽的 `im:message`，也不要为单聊引用回复开通 `im:message.group_msg`。本仓库已实现，但尚未部署；离线测试通过不等于飞书可见验收。
 
 ## 主动发送
 

@@ -4,7 +4,7 @@ import type { ReplyFormat, ReplyImageInput } from "../feishu/outbound-content";
 import { planOutboundReply } from "../feishu/outbound-content";
 import { lookupContactUserByName } from "../feishu/contact-lookup";
 import { lookupJoinedChatByName } from "../feishu/joined-chat-lookup";
-import { loadGroupMentionContext } from "../feishu/group-history";
+import { loadDirectReplyContext, loadGroupMentionContext } from "../feishu/group-history";
 import { mergeContactAndJoinedChatLookups } from "./merge-direct-lookups";
 import { sendFeishuComposedDirect } from "../feishu/direct-send";
 import { sendFeishuComposedReply, sendFeishuTextReply } from "../feishu/reply";
@@ -145,6 +145,17 @@ export class RelayOrchestrator {
       } catch {
         groupHistoryError = "feishu_group_history_unavailable";
         this.logGroupHistory(groupHistoryError);
+      }
+    } else if (parsed.chatKind === "p2p" && parsed.parentId) {
+      try {
+        const direct = await loadDirectReplyContext(binding, parsed, {
+          fetchImpl: this.deps.fetchImpl,
+          botOpenId: binding.botOpenId,
+        });
+        repliedTo = direct.replied_to;
+        if (direct.error) this.logReplyParent(direct.error);
+      } catch {
+        this.logReplyParent("feishu_group_history_unavailable");
       }
     }
 
@@ -581,6 +592,10 @@ export class RelayOrchestrator {
 
   private logGroupHistory(reason: string): void {
     console.log(safeJsonForLog({ msg: "feishu_group_history", reason }));
+  }
+
+  private logReplyParent(reason: string): void {
+    console.log(safeJsonForLog({ msg: "feishu_reply_parent", reason }));
   }
 
     private async rememberDirectTarget(
