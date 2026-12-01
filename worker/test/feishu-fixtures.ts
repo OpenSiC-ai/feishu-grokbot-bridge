@@ -24,6 +24,7 @@ export function messagePlaintext(args: {
   text?: string;
   chatId?: string;
   rootId?: string;
+  senderOpenId?: string;
 }) {
   return {
     schema: "2.0",
@@ -37,7 +38,7 @@ export function messagePlaintext(args: {
     },
     event: {
       sender: {
-        sender_id: { open_id: FEISHU_FIXTURE.userOpenId },
+        sender_id: { open_id: args.senderOpenId ?? FEISHU_FIXTURE.userOpenId },
         sender_type: "user",
         tenant_key: "tenant_vitest",
       },

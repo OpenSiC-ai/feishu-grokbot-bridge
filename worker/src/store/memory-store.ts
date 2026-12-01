@@ -1,9 +1,11 @@
 import { directHourBucket } from "../lib/id";
 import type { KnownDirectTarget, OpenInboundConversation } from "../relay/direct-target";
 import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
+import { timingSafeEqualString } from "../feishu/crypto";
 import {
   shouldKeepExpiredForNotice,
   timeoutNoticeDue,
+  type BindingOwnerChallenge,
   type DirectOutboundClaim,
   type DirectOutboundRecord,
   type OutboundClaim,
@@ -23,6 +25,8 @@ export class MemoryRelayStore implements RelayStore {
   private directOutbound = new Map<string, DirectOutboundRecord>();
   private directHourly = new Map<string, number>();
   private directBeats = new Map<string, number[]>();
+  private owners = new Map<string, { openId: string; boundAtMs: number; updatedAtMs: number }>();
+  private ownerChallenges = new Map<string, BindingOwnerChallenge>();
 
   conversationKey(bindingId: string, chatId: string, senderOpenId: string, rootId?: string): string {
     return `${bindingId}:${chatId}:${rootId ?? "root"}:${senderOpenId}`;
@@ -307,5 +311,49 @@ export class MemoryRelayStore implements RelayStore {
       key,
       beats.filter((at) => at >= atMs - 2_000)
     );
+  }
+
+  async getBindingOwner(bindingId: string): Promise<string | undefined> {
+    return this.owners.get(bindingId)?.openId;
+  }
+
+  async setBindingOwner(bindingId: string, ownerOpenId: string, nowMs: number): Promise<void> {
+    const prior = this.owners.get(bindingId);
+    this.owners.set(bindingId, {
+      openId: ownerOpenId,
+      boundAtMs: prior?.boundAtMs ?? nowMs,
+      updatedAtMs: nowMs,
+    });
+  }
+
+  async getOwnerChallenge(bindingId: string): Promise<BindingOwnerChallenge | undefined> {
+    const row = this.ownerChallenges.get(bindingId);
+    return row ? { ...row } : undefined;
+  }
+
+  async putOwnerChallenge(challenge: BindingOwnerChallenge): Promise<void> {
+    this.ownerChallenges.set(challenge.bindingId, { ...challenge });
+  }
+
+  async consumeOwnerChallenge(bindingId: string, code: string, nowMs: number): Promise<boolean> {
+    const row = this.ownerChallenges.get(bindingId);
+    if (!row || row.state !== "open" || row.expiresAtMs <= nowMs || !timingSafeEqualString(row.code, code)) return false;
+    row.state = "consumed";
+    return true;
+  }
+
+  async recordOwnerCodeFailure(
+    bindingId: string,
+    nowMs: number,
+    maxAttempts: number
+  ): Promise<"wrong" | "locked" | "closed"> {
+    const row = this.ownerChallenges.get(bindingId);
+    if (!row || row.state !== "open" || row.expiresAtMs <= nowMs) return "closed";
+    row.attempts += 1;
+    if (row.attempts >= maxAttempts) {
+      row.state = "locked";
+      return "locked";
+    }
+    return "wrong";
   }
 }

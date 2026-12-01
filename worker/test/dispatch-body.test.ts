@@ -26,6 +26,7 @@ function body(priorTurns: string[]) {
     messageId: "om_currentmessage",
     senderOpenId: "ou_sender",
     mentionedBot: false,
+    fromOwner: false,
     text: "这一轮",
     priorTurns,
   });
@@ -162,5 +163,6 @@ describe("dispatch body order and history budget", () => {
     expect(parsed.message.text).toBe("现在");
     expect(parsed.message.text).not.toContain(SKIP_IF_NO_REPLY);
     expect(parsed.message.prior_turns).toEqual(["user:早"]);
+    expect((JSON.parse(raw) as { from_owner: boolean }).from_owner).toBe(false);
   });
 });

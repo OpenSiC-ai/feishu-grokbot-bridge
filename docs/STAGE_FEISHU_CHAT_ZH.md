@@ -49,6 +49,7 @@ Webhook 把 POST 正文和这条例程的 Instruction 交给拥有该例程的 B
 - message.earlier_summary 只有在更早轮次放不进预算时才出现。那是被去掉轮次的短摘录，不是全文，也不是你的原生聊天记录。
 - 回答这一轮时用 message.text、replied_to（若有）、earlier_summary 和 prior_turns。不要把别的飞书会话编进来，也不要声称你看到了原生历史。
 - relay_capability 是这一轮的回复凭证，就在 JSON 开头。
+- from_owner 为 true 表示这一句是这条绑定的所有者说的；false 表示还没有所有者，或说话的不是所有者。不要自己比较飞书 open_id。没有所有者时仍然回答。这一轮是飞书入站打醒的，不要调用 feishu_owner_code。
 
 你必须自己调用 MCP 工具 feishu_send_reply：
 - relay_capability：原样使用 JSON 里的 relay_capability
@@ -153,3 +154,19 @@ MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会
 已知会话在入站时写入耐久表，不依赖 15 分钟过期的 capability：单聊记下 `(binding_id, sender_open_id, chat_id, display_name)`，群在机器人已收到该群 @（因而已在群内）时记下 `(binding_id, chat_id, 显示名)`。飞书入站事件常常不含显示名；没有名字的已知会话仍可在「唯一可发目标」时省略 `target` 发送。白名单写在绑定配置的 `direct_allowlist` 里，别名对应的 ID 只能通过环境变量名引入（`open_id_env` / `chat_id_env`），不能把原始 ID 写进绑定文档，也不能由 MCP 调用方写入。现网如果还没有白名单项，解析按空白名单处理。
 
 出站只受四个运营开关约束，不再看 `RELAY_LIVE_UNTIL_MS`（缺值、过期或写成 2100 都不会关窗）。另外每绑定每小时最多 10 条主动发送，并遵守官方同一用户 5 QPS。主动发送优先使用请求体 `mcp_bearer` 认人；省略时才使用请求头里那把已通过鉴权的钥匙。目标解析仍只在服务端完成。现有共用 `RELAY_MCP_HTTP_BEARER` 只代表 `pilot-jiang-sicheng`。其他绑定的凭证在 `binding_settings.mcp_http_bearer`。钥匙只保存在对应 Bot 自己的记忆或私聊里，不要写进仓库。从飞书当前对话向另一会话主动发信时，省略 `target` 或唯一命中当前入站对话会返回 `use_feishu_send_reply`；唯一命中另一个人或另一个群则允许发出，且不消费当前 capability。生产 v38 已含按名查通讯录与按已加入群名解析。离线测试通过不等于飞书可见验收。
+
+## 绑定所有者
+
+每条绑定（一个飞书应用机器人对一个 Grok Bot）只有一个所有者。所有者是该飞书应用下的 `open_id`，来自单聊消息事件，不用 `user_id`，也不申请新的通讯录权限。没有所有者时对话照常进行，只是派发信封里 `from_owner` 为 false。本版不做群响应过滤、设置页、对话里改设置、用户账户或飞书登录 OAuth。`group_response` 仍只预留。
+
+发码只在 Grok Bot 里进行，不从飞书发起。工具是 `feishu_owner_code`。自动调用的条件是：绑定已经建好、还没有所有者，并且这一轮是该 Bot 在 Grok Bot 里和用户说话，不是飞书入站打醒的那一轮（那一轮带有 `relay_capability`）。Bot 必须原样显示工具返回的 `code`，不能自己编 6 位数字。话术要说清：请到飞书里找到本绑定对应的机器人，打开单聊，只发送这 6 位数字。不要把验证码发到飞书，也不要发到群里。
+
+码由中转生成并校验，10 分钟内有效，用过作废。同一轮里如果上一组码还在有效期内，工具返回 `still_valid` 和同一组 `code`，不要再刷新。过期且仍未绑定，下一次 Grok Bot 对话再取一组。已经有所有者时，自动调用不会发码；用户必须在 Grok Bot 里明确说要更换，Bot 才把 `replace_owner` 设为 true。
+
+认人与 `feishu_send_direct` 相同。共用连接器「OpenSiC Workers pilot」的请求头只是入门。请求体 `mcp_bearer` 填该绑定自己的 MCP Bearer，不要加 `Bearer` 前缀。填了但无效则失败关闭，错误码 `invalid_mcp_bearer`，不退回请求头身份，也不回显钥匙。蒋思橙仍用 `RELAY_MCP_HTTP_BEARER`，不要把她迁进设置表。
+
+用户在该绑定机器人的单聊里只发送这 6 位数字时，中转自己校验。通过对就把发信人的 `open_id` 写入该绑定的所有者，并在单聊回复「已记下绑定所有者。」错误、过期或尝试次数过多也只在飞书单聊回复，不派发、不叫醒 Bot。群里发这组数字不绑定，仍按原来的群规则处理。连续 5 次错误后这组码作废。
+
+之后每条飞书入站由中转比较发送人 `open_id` 和已存的所有者，在派发 JSON 顶层带上 `from_owner`。Bot 直接读这个布尔值，不要自己对飞书 ID。
+
+所有者按 `binding_id` 记在 D1 表 `binding_owner`（`worker/migrations/0010_binding_owner.sql`），不写进 `binding_settings`，所以走 `PILOT_*` 的绑定也能记下。验证码在 `binding_owner_challenge`（`worker/migrations/0011_binding_owner_challenge.sql`）。这两张表这次没有应用到生产。切流时用 D1 HTTP query API 一次一条语句执行建表语句，不要 `wrangler d1 migrations apply --remote`。不新增 Worker Secret 或 binding。

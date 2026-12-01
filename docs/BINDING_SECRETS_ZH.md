@@ -16,7 +16,7 @@
 - `grok_webhook_url`：该绑定的 Grok webhook URL，必须是 `https`
 - `grok_webhook_bearer`：该 webhook 的 Bearer
 
-`binding_id`、`grok_bot_id`、`feishu_app_id`、`feishu_domain`、`bot_open_id`、`group_response` 仍是原来的非密文字段。`*_env` 列留空。某一行五列密钥都是空时，才回退去读这一行自己的 `*_env` 名字。`group_response` 仍只预留，入站不按它过滤。没有认主人、设置页或用户体系。
+`binding_id`、`grok_bot_id`、`feishu_app_id`、`feishu_domain`、`bot_open_id`、`group_response` 仍是原来的非密文字段。`*_env` 列留空。某一行五列密钥都是空时，才回退去读这一行自己的 `*_env` 名字。`group_response` 仍只预留，入站不按它过滤。没有设置页或用户体系。绑定所有者不写在这张表里，按 binding_id 另存在 `binding_owner`，见 `docs/STAGE_FEISHU_CHAT_ZH.md`。
 
 仓库、日志和本文都不放真实密钥。测试只用假数据。
 

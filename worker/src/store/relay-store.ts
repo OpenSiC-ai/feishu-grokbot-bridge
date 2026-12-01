@@ -15,6 +15,25 @@ export type DirectOutboundRecord = {
   atMs: number;
 };
 
+/** One binding's owner verification code. `code` is relay-generated. Do not log it. */
+export type BindingOwnerChallenge = {
+  bindingId: string;
+  code: string;
+  expiresAtMs: number;
+  attempts: number;
+  createdAtMs: number;
+  state: "open" | "consumed" | "locked";
+};
+
+/** The owner tables are not on this database yet. Callers must not treat that as success. */
+export class OwnerStoreError extends Error {
+  readonly code = "owner_store_unavailable" as const;
+  constructor() {
+    super("owner_store_unavailable");
+    this.name = "OwnerStoreError";
+  }
+}
+
 export interface RelayStore {
   putContext(ctx: RelayContext): Promise<void>;
   setReaction(
@@ -88,6 +107,28 @@ export interface RelayStore {
   releaseDirectHourly(bindingId: string, nowMs: number): Promise<void>;
   countDirectBeats(bindingId: string, receiveKey: string, sinceMs: number, nowMs: number): Promise<number>;
   addDirectBeat(bindingId: string, receiveKey: string, atMs: number): Promise<void>;
+
+  /**
+   * Owner open_id for this binding, including a PILOT_* binding that has no settings row.
+   * Missing table means no owner yet. Does not throw OwnerStoreError.
+   */
+  getBindingOwner(bindingId: string): Promise<string | undefined>;
+  /** Insert or replace the owner. Throws OwnerStoreError when the table is missing. */
+  setBindingOwner(bindingId: string, ownerOpenId: string, nowMs: number): Promise<void>;
+  /** Missing table means no challenge. Does not throw OwnerStoreError. */
+  getOwnerChallenge(bindingId: string): Promise<BindingOwnerChallenge | undefined>;
+  /** Replace the one challenge for this binding. Throws OwnerStoreError when the table is missing. */
+  putOwnerChallenge(challenge: BindingOwnerChallenge): Promise<void>;
+  /**
+   * Open, unexpired, and equal to `code` becomes consumed.
+   * Returns false when the row was no longer usable. Throws OwnerStoreError when the table is missing.
+   */
+  consumeOwnerChallenge(bindingId: string, code: string, nowMs: number): Promise<boolean>;
+  /**
+   * Count one wrong attempt against the open unexpired code.
+   * The attempt that reaches the limit locks the code.
+   */
+  recordOwnerCodeFailure(bindingId: string, nowMs: number, maxAttempts: number): Promise<"wrong" | "locked" | "closed">;
 }
 
 type NoticeRow = Pick<

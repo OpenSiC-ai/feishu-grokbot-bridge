@@ -16,7 +16,7 @@
 
 | Binding | `RELAY_DB` |
 | Database name | `feishu-grokbot-relay-pilot` |
-| Migrations | `worker/migrations/` → `wrangler d1 migrations apply RELAY_DB --local` (dev). Production cutover uses the Cloudflare D1 HTTP query API, one statement at a time, the same pattern as `0005` / `0006` / `0007`. `0008_binding_plain_secrets.sql` is in the repo and was **not** applied to production by this change. `0007` is already applied and is not read |
+| Migrations | `worker/migrations/` → `wrangler d1 migrations apply RELAY_DB --local` (dev). Production cutover uses the Cloudflare D1 HTTP query API, one statement at a time, the same pattern as `0005` / `0006` / `0007`. `0008_binding_plain_secrets.sql` is in the repo and was **not** applied to production by this change. `0007` is already applied and is not read. `0010_binding_owner.sql` and `0011_binding_owner_challenge.sql` are schema only and were **not** applied to production by this change |
 
 After create:
 
@@ -73,6 +73,7 @@ A p2p quote reply (`parent_id` present and not the current message) adds ephemer
 - `feishu_send_reply(relay_capability, text, format?, images?)` — bearer does **not** prove which Grok Bot called. With egress off, the tool records a dry-run and does not call Feishu. Markdown is a Feishu post `md` tag. Public https images are uploaded first.
 - `feishu_skip_reply(relay_capability)` — ends this wake without a Feishu message and removes only the thinking reaction. Caller cannot pass chat, user, or message ids. A later `feishu_send_reply` on that capability does not send. The dispatch JSON adds a fixed top-level `skip_if_no_reply` after `relay_capability` and `correlation_id` (immediately after `relay_version` / `event`) and before `message`: 「若本轮不在飞书回答，必须调用 feishu_skip_reply，只传 relay_capability，不要只保持沉默。」Gate fields stay first and still precede `prior_turns`. The sentence is not copied into `message.text`. This is a compliance hint only. It does not protocol-guarantee that the thinking reaction is cleared immediately; only the tool call does. Tool arguments, `claimSilence`, the D1 schema, and the five-minute timeout are unchanged. This change does not deploy.
 - Status quote-replies (egress on only) use the reply API on the inbound message and do **not** consume the one formal reply. Five minutes after a successful wake with no reply and no skip: `不好意思，我想了太久，这条还没来得及回你。` Wake or dispatch failure: `这条我好像没接到，你再发一次就好。` No error emoji. A cron of `* * * * *` plus `waitUntil` on requests runs the sweep. There is no resident process. Requires D1 migration `0005_status_notice.sql` (not applied to production by this change). The cron is not active until the next deploy; this change does not deploy.
+- `feishu_owner_code(mcp_bearer?, replace_owner?)` — relay-generated 6-digit owner code. Same body-bearer rules as `feishu_send_direct`. See the Chinese section below. Does not change `feishu_send_reply` or `feishu_skip_reply`.
 - `feishu_send_direct(text, idempotency_key, format?, images?, target?, mcp_bearer?)` — proactive send. The connector `Authorization` bearer must still pass MCP auth. When `mcp_bearer` is present, that value selects the binding: equal to `RELAY_MCP_HTTP_BEARER` means only `pilot-jiang-sicheng`; otherwise it must match exactly one row's `mcp_http_bearer`. The Feishu app is that binding's app, not the header bearer's. Omit `mcp_bearer` to keep the header binding. An empty, too-short, unknown, or ambiguous `mcp_bearer` fails closed with `invalid_mcp_bearer` and does not fall back to the header. The error does not echo the bearer. Do not use a name, bot id, Feishu app id, app secret, or nickname as identity. The caller's own bearer stays in that bot's memory or private chat, not in the repository. Tool arguments cannot name a binding, bot, chat, open, user, or receive id. Caller may pass only a display name or alias, never recipient IDs. Server first resolves uniquely from durable known sessions plus the binding allowlist. Only when a provided `target` is `target_not_found` there, it looks up both: unique `name` / returned `en_name` in the app contact scope, and unique display names of chats the bot has joined (`GET /open-apis/im/v1/chats`, `tenant_access_token`; list excludes p2p). Both lookups must finish before merging; 0 hits → `target_not_found`, 1 hit → send (`open_id` or `chat_id`), more than 1 → `target_ambiguous`. Contact-by-name is in production v37. Joined-chat-by-name is included in this Worker version; the Feishu list-chats scope (such as `im:chat:readonly`) must already be opened and published for this path to work in Feishu. Offline tests do not count as Feishu acceptance. Uses `POST /open-apis/im/v1/messages`. Does not consume `relay_capability`. If an inbound reply capability is still open and `target` is omitted, or the unique hit is the current inbound conversation (same `chat_id` or the same p2p counterpart), the tool is rejected with `use_feishu_send_reply`. If `target` uniquely resolves to a different person or group, the send is allowed and does not consume the inbound capability. This cross-conversation rule is implemented (`use_feishu_send_reply`). Requires D1 migration `0004_direct_targets.sql` (already applied with v36).
 
 ## Grok Bot (operator)
@@ -123,7 +124,7 @@ Load order is unchanged:
 3. Rows in `binding_settings` are appended when their binding id and Feishu app id are not already present. They do not override the pilot or a JSON binding. A row with any plaintext secret column uses only those columns. If a required ingress secret is absent, that route is **503** fail-closed and does not use `PILOT_FEISHU_ENCRYPT_KEY`, `PILOT_FEISHU_VERIFICATION_TOKEN`, or `PILOT_FEISHU_BOT_OPEN_ID`. A row whose plaintext columns are all empty still resolves its own `*_env` names, and still does not borrow `PILOT_*`.
 4. A missing settings table, an empty settings table, or a failed settings read leaves the list from steps 1–2. Sessions, dispatch, and outbound stay keyed by binding id. The stored-binding cap is 2000.
 
-This change did **not** apply `0008_binding_plain_secrets.sql` or `0009_binding_mcp_bearer.sql` to production. Do not apply it until the operator is cutting this version over. Applying the migration, or leaving the new columns null, does not change the four send switches, observability, logpush, or cron. Null columns do not change the live pilot binding. Do not run `wrangler deploy` or `wrangler d1 migrations apply --remote` from this change.
+This change did **not** apply `0008_binding_plain_secrets.sql`, `0009_binding_mcp_bearer.sql`, `0010_binding_owner.sql`, or `0011_binding_owner_challenge.sql` to production. Do not apply them until the operator is cutting this version over. Applying the migration, or leaving the new columns null, does not change the four send switches, observability, logpush, or cron. Null columns do not change the live pilot binding. Do not run `wrangler deploy` or `wrangler d1 migrations apply --remote` from this change. Owner rows are not connection secrets and do not add a Worker binding.
 
 Operator steps are in `docs/BINDING_SECRETS_ZH.md`. Placeholders such as `example-second-binding` and `cli_exampleappid` are not a real app. Leave the existing `PILOT_*` secrets and the four send switches as they are. `group_response` may be `mention` or `all`; this version does not filter on it.
 
@@ -133,5 +134,24 @@ Operator steps are in `docs/BINDING_SECRETS_ZH.md`. Placeholders such as `exampl
 - Turning on live Feishu send (`RELAY_FEISHU_EGRESS_LIVE` stays false until a separate acceptance window)
 - Multi-tenant / production SLA
 - Cross-Bot MCP identity isolation (MCP bearer still does not prove which Grok Bot called; reply routing stays on `relay_capability`)
-- Owner identity, from-owner privilege checks, and a group-response filter (`all` vs mention-or-reply)
-- Settings UI, registration UI, or a user-account layer
+- Owner privilege checks (a missing owner is not a chat gate) and a group-response filter (`all` vs mention-or-reply). Binding an owner and the dispatch field `from_owner` are in this version; see below
+- Settings UI, registration UI, Feishu login OAuth, or a user-account layer
+
+## 绑定所有者
+
+每条绑定一个所有者，记在 D1 表 `binding_owner`，主键是 `binding_id`。`owner_open_id` 来自飞书单聊消息事件里的 `open_id`，不是 `user_id`。走环境变量的 `PILOT_*` 绑定没有 `binding_settings` 行，也能在这张表记下所有者。不要把蒋思橙迁进设置表，也不要在这次重写连接密钥。验证码在 `binding_owner_challenge`，由中转生成和校验，不写进仓库。
+
+派发 JSON 在顶层带 `from_owner`。中转比较发送人与已存的所有者。没有所有者，或发送人不是所有者时，这个字段是 false，入站仍照常派发。
+
+`feishu_owner_code` 只给对应的那个 Bot 在自己的 Grok Bot 对话里取码。请求体 `mcp_bearer` 与 `feishu_send_direct` 一样；无效则失败关闭，不退回请求头。单聊里只含这 6 位数字的入站由中转消化，不派发。群里发码不绑定。
+
+这次没有对生产执行迁移，也没有改 Worker binding 数量。生产要建表时，由操作者用 Cloudflare D1 HTTP query API，一次一条语句：
+
+`POST /accounts/{account_id}/d1/database/{database_id}/query`
+
+请求体 `{ "sql": "<一条语句>" }`。按下面顺序各调用一次，不要把两条并进同一次请求，不要 `wrangler d1 migrations apply --remote`，不要 `wrangler deploy`。
+
+1. `worker/migrations/0010_binding_owner.sql` 里的 `CREATE TABLE binding_owner ...`
+2. `worker/migrations/0011_binding_owner_challenge.sql` 里的 `CREATE TABLE binding_owner_challenge ...`
+
+不要把真实 `open_id`、真实 MCP Bearer 或真实验证码写进 SQL 或日志。建表本身不改变四个发送开关、observability、logpush 或 cron。

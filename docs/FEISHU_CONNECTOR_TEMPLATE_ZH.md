@@ -57,6 +57,7 @@ mcp:
   tool: feishu_send_reply
   # 另有 feishu_send_direct。主动发信在参数 mcp_bearer 里带调用方自己的 MCP Bearer；省略才沿用请求头。交叉会话守卫已在代码里。群 @ 临时近期上下文，以及单聊引用回复的 message.replied_to，都尚未部署，见 docs/STAGE_FEISHU_CHAT_ZH.md
   # 蒋思橙的 Bearer 仍是 RELAY_MCP_HTTP_BEARER。其他绑定的 MCP Bearer 在 binding_settings.mcp_http_bearer，URL 仍是 /mcp。钥匙只放在对应 Bot 自己的记忆或私聊，不要写进仓库。
+  # 绑定所有者用 feishu_owner_code。只在该 Bot 自己的 Grok Bot 对话里取码（不是飞书入站打醒的那一轮），原样把 code 告诉用户，请对方到这个机器人的飞书单聊发送这 6 位数字。不要把验证码发到飞书。认人同样带 mcp_bearer。已有所有者时不要自动发码；用户明确要更换才传 replace_owner=true。派发信封的 from_owner 由中转填写。见 docs/STAGE_FEISHU_CHAT_ZH.md。
 ```
 
 ## 字段怎么用

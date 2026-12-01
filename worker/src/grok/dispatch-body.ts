@@ -65,6 +65,7 @@ export function buildGrokDispatchBody(args: {
   correlationId: string;
   bindingId: string;
   grokBotId?: string;
+  fromOwner: boolean;
   feishuAppId: string;
   chatId: string;
   chatKind: ChatKind;
@@ -93,6 +94,7 @@ export function buildGrokDispatchBody(args: {
     skip_if_no_reply: SKIP_IF_NO_REPLY,
     binding_id: args.bindingId,
     grok_bot_id: args.grokBotId,
+    from_owner: args.fromOwner,
     feishu: {
       app_id: args.feishuAppId,
       chat_id: args.chatId,

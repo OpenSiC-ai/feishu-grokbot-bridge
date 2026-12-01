@@ -99,7 +99,77 @@ const FEISHU_SEND_DIRECT_INPUT = {
   required: ["text", "idempotency_key"],
 };
 
+const FEISHU_OWNER_CODE_INPUT = {
+  type: "object" as const,
+  additionalProperties: false,
+  properties: {
+    mcp_bearer: {
+      type: "string",
+      description:
+        "本绑定自己的 MCP Bearer。只填自己的钥匙，不要复述，不要填别人的，不要加 Bearer 前缀。省略时沿用请求头里已通过鉴权的钥匙。填了但无效则这次失败，不会改用请求头里的钥匙。",
+    },
+    replace_owner: {
+      type: "boolean",
+      description:
+        "只有用户在这次 Grok Bot 对话里明确说要更换所有者时才传 true。不传或 false 时，已经有所有者就不会发新码。不要为了自动发码而传 true。",
+    },
+  },
+};
+
+const OWNER_CODE_FORBIDDEN_KEYS = [
+  "code",
+  "owner_open_id",
+  "open_id",
+  "user_id",
+  "union_id",
+  "chat_id",
+  "binding_id",
+  "binding",
+  "bot_id",
+  "grok_bot_id",
+  "feishu_app_id",
+  "message_id",
+  "receive_id",
+] as const;
+
 type ReplyImageArg = { url?: string; image_key?: string; alt?: string };
+
+export async function handleOwnerCodeCall(
+  orchestrator: RelayOrchestrator,
+  callerBindingId: string,
+  config: RelayConfig,
+  raw: Record<string, unknown> | undefined
+): Promise<
+  | { ok: false; error: "unexpected_field" | "invalid_mcp_bearer" | "binding_not_found" | "owner_store_unavailable" }
+  | { ok: true; owner_bound: true; code_issued: false }
+  | {
+      ok: true;
+      code: string;
+      still_valid: boolean;
+      expires_in_sec: number;
+      owner_bound: boolean;
+      instruction: string;
+    }
+> {
+  if (raw && OWNER_CODE_FORBIDDEN_KEYS.some((key) => Object.prototype.hasOwnProperty.call(raw, key))) {
+    return { ok: false, error: "unexpected_field" };
+  }
+  if (raw && Object.prototype.hasOwnProperty.call(raw, "replace_owner") && typeof raw.replace_owner !== "boolean") {
+    return { ok: false, error: "unexpected_field" };
+  }
+  const bodyBearer =
+    raw && Object.prototype.hasOwnProperty.call(raw, "mcp_bearer") ? raw.mcp_bearer : undefined;
+  const identity = resolveDirectSendCaller({
+    headerBindingId: callerBindingId,
+    bodyBearer,
+    config,
+  });
+  if (!identity.ok) return { ok: false, error: identity.error };
+  return orchestrator.issueOwnerCode({
+    bindingId: identity.bindingId,
+    replaceOwner: raw?.replace_owner === true,
+  });
+}
 
 export function readSkipReplyArgs(
   raw: Record<string, unknown> | undefined
@@ -201,6 +271,22 @@ export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId:
         images: normalizeImages(images),
         target,
       });
+      return {
+        content: [{ type: "text", text: JSON.stringify(result) }],
+        isError: !result.ok,
+      };
+    }
+  );
+
+  server.registerTool(
+    "feishu_owner_code",
+    {
+      description:
+        "取本绑定的绑定所有者验证码。6 位数字只能用工具返回的 code，你不能自己编。只在绑定已经建好、还没有所有者，并且这一轮是你在 Grok Bot 里和用户说话时调用。飞书入站打醒的那一轮带有 relay_capability 或飞书消息，不要调用。把 code 只告诉当前这位 Grok Bot 用户，请对方到飞书里找到本绑定对应的机器人，打开单聊，只发送这 6 位数字。不要把验证码发到飞书，不要发到群里。若返回 still_valid，上一组码还在有效期内，向用户重复同一组 code，不要为了换一组再调用。已经有所有者时不要为了自动发码而调用；只有用户在 Grok Bot 里明确要更换所有者时，才把 replace_owner 设为 true。飞书侧不能发起绑定或更换。认人与 feishu_send_direct 相同：在 mcp_bearer 里填本绑定自己的 MCP Bearer，不要加 Bearer 前缀。共用连接器的请求头只是入门，可能不是当前 Bot 的钥匙。省略 mcp_bearer 时沿用请求头。填了但无效则失败，不会改用请求头，也不会在错误里回显钥匙。不要在对话里复述这把钥匙。",
+      inputSchema: fromJsonSchema<{ mcp_bearer?: string; replace_owner?: boolean }>(FEISHU_OWNER_CODE_INPUT),
+    },
+    async (raw) => {
+      const result = await handleOwnerCodeCall(orchestrator, callerBindingId, config, raw as Record<string, unknown>);
       return {
         content: [{ type: "text", text: JSON.stringify(result) }],
         isError: !result.ok,
