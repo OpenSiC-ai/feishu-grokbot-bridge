@@ -692,23 +692,41 @@ describe("binding owner", () => {
     expect(tool).toContain("already_notified");
     expect(tool).toContain("feishu_send_direct");
     expect(tool).toContain("resolveDirectSendCaller");
+    expect(tool).toContain("明确要求查询是否已绑定所有者");
+    expect(tool).toContain("不要主动提起绑定");
+    expect(tool).toContain("恰好 6 位数字");
+    expect(tool).not.toContain("只在绑定已经建好、还没有所有者，并且这一轮是你在 Grok Bot 里和用户说话时调用");
+    expect(tool).not.toContain("不要为了自动发码而调用");
     const replyAt = tool.indexOf('server.registerTool(\n    "feishu_send_reply"');
     const skipAt = tool.indexOf('server.registerTool(\n    "feishu_skip_reply"');
     expect(tool.slice(replyAt, skipAt)).not.toContain("mcp_bearer");
     const stage = readFileSync(new URL("../../docs/STAGE_FEISHU_CHAT_ZH.md", import.meta.url), "utf8");
     const contract = readFileSync(new URL("../../docs/WORKER_DEPLOYMENT_CONTRACT.md", import.meta.url), "utf8");
     const connector = readFileSync(new URL("../../docs/FEISHU_CONNECTOR_TEMPLATE_ZH.md", import.meta.url), "utf8");
+    const connectorReadme = readFileSync(new URL("../../connector/README_ZH.md", import.meta.url), "utf8");
     const install = readFileSync(new URL("../../docs/INSTALL_ACCEPTANCE_ZH.md", import.meta.url), "utf8");
-    for (const doc of [stage, contract, connector, install]) {
+    const workerReadme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    for (const doc of [stage, contract, connector, connectorReadme, install]) {
       expect(doc).toContain("绑定所有者");
       expect(doc).toContain("from_owner");
+      expect(doc).toContain("明确要求查询是否已绑定所有者");
       expect(doc).not.toContain("认主人");
+      expect(doc).not.toContain("自动调用的条件");
+      expect(doc).not.toContain("只在绑定已经建好、还没有所有者");
+      expect(doc).not.toContain("已有所有者时不要自动发码");
+      expect(doc).not.toContain("原生 Grok 对话仍用");
+      expect(doc).not.toContain("Grok Bot 原生对话仍可用");
+      expect(doc).not.toContain("仍给对应的那个 Bot 在自己的 Grok Bot 原生对话里取码");
     }
     expect(stage).toContain("feishu_owner_code");
     expect(stage).toContain("owner_bind");
     expect(stage).toContain("already_notified");
+    expect(stage).toContain("不要主动提起绑定");
     expect(contract).toContain("0010_binding_owner.sql");
     expect(contract).toContain("0011_binding_owner_challenge.sql");
     expect(contract).toContain("一次一条");
+    expect(contract).toContain("does not inject a code into a native turn");
+    expect(workerReadme).toContain("explicitly asks whether an owner is bound");
+    expect(workerReadme).toContain("does not inject a code into a native turn");
   });
 });

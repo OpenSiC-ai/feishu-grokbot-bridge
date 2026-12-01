@@ -111,7 +111,7 @@ const FEISHU_OWNER_CODE_INPUT = {
     replace_owner: {
       type: "boolean",
       description:
-        "只有用户在这次 Grok Bot 对话里明确说要更换所有者时才传 true。不传或 false 时，已经有所有者就不会发新码。不要为了自动发码而传 true。",
+        "只有用户在这次 Grok Bot 对话里明确说要更换所有者时才传 true。不传或 false 时，已经有所有者就不会发新码。用户没有明确要求更换时不要传 true。",
     },
   },
 };
@@ -282,7 +282,7 @@ export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId:
     "feishu_owner_code",
     {
       description:
-        "取本绑定的绑定所有者验证码。6 位数字只能用工具返回的 code，你不能自己编。只在绑定已经建好、还没有所有者，并且这一轮是你在 Grok Bot 里和用户说话时调用。飞书入站打醒的那一轮带有 relay_capability 或飞书消息，不要调用；若信封 owner_bind.show_code 为 true，把 owner_bind.code 只写给当前这位 Grok Bot 用户，请对方到本绑定对应飞书机器人的单聊只发送这 6 位数字，不要写入 feishu_send_reply、feishu_send_direct 或其他飞书消息。若 owner_bind.already_notified 为 true，不要再展示验证码，也不要为了再要一组来调用本工具。把 code 只告诉当前这位 Grok Bot 用户。不要把验证码发到飞书，不要发到群里。若返回 still_valid，上一组码还在有效期内，向用户重复同一组 code，不要为了换一组再调用。已经有所有者时不要为了自动发码而调用；只有用户在 Grok Bot 里明确要更换所有者时，才把 replace_owner 设为 true。飞书侧不能发起绑定或更换。认人与 feishu_send_direct 相同：在 mcp_bearer 里填本绑定自己的 MCP Bearer，不要加 Bearer 前缀。共用连接器的请求头只是入门，可能不是当前 Bot 的钥匙。省略 mcp_bearer 时沿用请求头。填了但无效则失败，不会改用请求头，也不会在错误里回显钥匙。不要在对话里复述这把钥匙。",
+        "取本绑定的绑定所有者验证码。6 位数字只能用工具返回的 code，你不能自己编。只有用户在这次 Grok Bot 对话里明确要求查询是否已绑定所有者，或明确要求发起或完成绑定流程时，才调用。用户没有专门提出这件事，就不要调用、不要发码、不要主动提起绑定。正常的 Grok Bot 对话不经过飞书中转，不要因为还没有所有者就自己来查。飞书入站打醒的那一轮带有 relay_capability 或飞书消息，不要调用；若信封 owner_bind.show_code 为 true，把 owner_bind.code 只写给当前这位 Grok Bot 用户，请对方到本绑定对应飞书机器人的单聊只发送这 6 位数字，不要写入 feishu_send_reply、feishu_send_direct 或其他飞书消息。若 owner_bind.already_notified 为 true，不要再展示验证码，也不要为了再要一组来调用本工具。把 code 只告诉当前这位 Grok Bot 用户。不要把验证码发到飞书，不要写进任何飞书消息，不要发到群里。绑定只认对应飞书机器人单聊里恰好 6 位数字。若返回 still_valid，上一组码还在有效期内，向用户重复同一组 code，不要为了换一组再调用。更换所有者仍须用户在这次 Grok Bot 对话里明确要求，才把 replace_owner 设为 true。飞书侧不能发起绑定或更换。认人与 feishu_send_direct 相同：在 mcp_bearer 里填本绑定自己的 MCP Bearer，不要加 Bearer 前缀。共用连接器的请求头只是入门，可能不是当前 Bot 的钥匙。省略 mcp_bearer 时沿用请求头。填了但无效则失败，不会改用请求头，也不会在错误里回显钥匙。不要在对话里复述这把钥匙。",
       inputSchema: fromJsonSchema<{ mcp_bearer?: string; replace_owner?: boolean }>(FEISHU_OWNER_CODE_INPUT),
     },
     async (raw) => {
