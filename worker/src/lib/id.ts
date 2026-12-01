@@ -32,3 +32,11 @@ export function directOutboundDedupKey(bindingId: string, idempotencyKey: string
 export function directHourBucket(nowMs: number): number {
   return Math.floor(nowMs / 3_600_000);
 }
+
+/**
+ * One Feishu-envelope reminder per open challenge. Reuses inbound_dedup.
+ * The key is the challenge row's created_at, not the digits.
+ */
+export function ownerNotifyKey(bindingId: string, createdAtMs: number): string {
+  return `owner-notify:${bindingId}:${createdAtMs}`;
+}

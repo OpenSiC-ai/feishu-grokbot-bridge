@@ -14,7 +14,7 @@ const FEISHU_SEND_REPLY_INPUT = {
     text: {
       type: "string",
       description:
-        "回复正文。普通句子按纯文本发送。含 Markdown 时改为飞书富文本 md 渲染。图片写成 ![说明](https://公网地址)。可以是空字符串，但那时必须带 images。",
+        "回复正文。普通句子按纯文本发送。含 Markdown 时改为飞书富文本 md 渲染。图片写成 ![说明](https://公网地址)。可以是空字符串，但那时必须带 images。不要写入绑定验证码。验证码只写给 Grok Bot 用户看。",
     },
     format: {
       type: "string",
@@ -61,7 +61,7 @@ const FEISHU_SEND_DIRECT_INPUT = {
     text: {
       type: "string",
       description:
-        "要主动发出的正文。普通句子按纯文本发送。含 Markdown 时改为飞书富文本 md 渲染。图片写成 ![说明](https://公网地址)。可以是空字符串，但那时必须带 images。",
+        "要主动发出的正文。普通句子按纯文本发送。含 Markdown 时改为飞书富文本 md 渲染。图片写成 ![说明](https://公网地址)。可以是空字符串，但那时必须带 images。不要写入绑定验证码。验证码只写给 Grok Bot 用户看。",
     },
     idempotency_key: {
       type: "string",
@@ -190,7 +190,7 @@ export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId:
     "feishu_send_reply",
     {
       description:
-        "把回复发回触发这次运行的飞书会话。只认 relay_capability，不能改传 chat_id、open_id 或 bot_id。text 里的 Markdown 会渲染；https 图片会先上传再显示。",
+        "把回复发回触发这次运行的飞书会话。只认 relay_capability，不能改传 chat_id、open_id 或 bot_id。text 里的 Markdown 会渲染；https 图片会先上传再显示。飞书唤醒且信封 owner_bind.show_code 为 true 时，验证码只写给当前这位 Grok Bot 用户，不要写入本工具的 text、Markdown、图片说明或卡片。already_notified 为 true 时不要再写验证码。中转会在出站拦截仍含当前验证码的正文，这不能代替你自己不把码写进来。",
       inputSchema: fromJsonSchema<{
         relay_capability: string;
         text: string;
@@ -237,7 +237,7 @@ export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId:
     "feishu_send_direct",
     {
       description:
-        "主动发一条消息到调用方这条绑定的飞书单聊或群。请求头 Authorization 仍须通过现有 MCP 鉴权。认人优先用参数 mcp_bearer：只填自己的钥匙，不要复述，不要填别人的，不要加 Bearer 前缀。与共用 Bearer 相等的是 pilot-jiang-sicheng，否则精确匹配该绑定自己的钥匙，并用那条绑定的飞书应用发信。省略 mcp_bearer 时沿用请求头。填了但无效则失败关闭，不会退回请求头身份。不能自报 binding、bot、chat、open、user、app id 或 receive id，也不要用名字或 app secret 认人。URL 仍是 /mcp。只认显示名或别名，不能传 chat_id、open_id、bot_id 或 message_id。先在该绑定的已知会话和白名单里做唯一匹配；只有提供了 target 且未命中时，服务端才用该绑定的飞书应用同时按通讯录人名和机器人已加入群的显示名做唯一匹配，两路合并后再决定。若要回复当前这条飞书入站对话，必须用 feishu_send_reply，不要省略 target 或把 target 设成当前对话。若提供了 target 且唯一命中的是另一个人或另一个群，即使本轮已有有效的 relay_capability，也可以调用本工具；本工具不消费、不清除该 capability，之后仍应对当前对话调用 feishu_send_reply。出站开关关闭时只会 dry-run。",
+        "主动发一条消息到调用方这条绑定的飞书单聊或群。请求头 Authorization 仍须通过现有 MCP 鉴权。认人优先用参数 mcp_bearer：只填自己的钥匙，不要复述，不要填别人的，不要加 Bearer 前缀。与共用 Bearer 相等的是 pilot-jiang-sicheng，否则精确匹配该绑定自己的钥匙，并用那条绑定的飞书应用发信。省略 mcp_bearer 时沿用请求头。填了但无效则失败关闭，不会退回请求头身份。不能自报 binding、bot、chat、open、user、app id 或 receive id，也不要用名字或 app secret 认人。URL 仍是 /mcp。只认显示名或别名，不能传 chat_id、open_id、bot_id 或 message_id。先在该绑定的已知会话和白名单里做唯一匹配；只有提供了 target 且未命中时，服务端才用该绑定的飞书应用同时按通讯录人名和机器人已加入群的显示名做唯一匹配，两路合并后再决定。若要回复当前这条飞书入站对话，必须用 feishu_send_reply，不要省略 target 或把 target 设成当前对话。若提供了 target 且唯一命中的是另一个人或另一个群，即使本轮已有有效的 relay_capability，也可以调用本工具；本工具不消费、不清除该 capability，之后仍应对当前对话调用 feishu_send_reply。出站开关关闭时只会 dry-run。不要把绑定验证码写进 text、Markdown、图片说明或卡片。飞书唤醒时验证码只写给 Grok Bot 用户。中转会在出站拦截仍含当前验证码的正文。",
       inputSchema: fromJsonSchema<{
         text: string;
         idempotency_key: string;
@@ -282,7 +282,7 @@ export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId:
     "feishu_owner_code",
     {
       description:
-        "取本绑定的绑定所有者验证码。6 位数字只能用工具返回的 code，你不能自己编。只在绑定已经建好、还没有所有者，并且这一轮是你在 Grok Bot 里和用户说话时调用。飞书入站打醒的那一轮带有 relay_capability 或飞书消息，不要调用。把 code 只告诉当前这位 Grok Bot 用户，请对方到飞书里找到本绑定对应的机器人，打开单聊，只发送这 6 位数字。不要把验证码发到飞书，不要发到群里。若返回 still_valid，上一组码还在有效期内，向用户重复同一组 code，不要为了换一组再调用。已经有所有者时不要为了自动发码而调用；只有用户在 Grok Bot 里明确要更换所有者时，才把 replace_owner 设为 true。飞书侧不能发起绑定或更换。认人与 feishu_send_direct 相同：在 mcp_bearer 里填本绑定自己的 MCP Bearer，不要加 Bearer 前缀。共用连接器的请求头只是入门，可能不是当前 Bot 的钥匙。省略 mcp_bearer 时沿用请求头。填了但无效则失败，不会改用请求头，也不会在错误里回显钥匙。不要在对话里复述这把钥匙。",
+        "取本绑定的绑定所有者验证码。6 位数字只能用工具返回的 code，你不能自己编。只在绑定已经建好、还没有所有者，并且这一轮是你在 Grok Bot 里和用户说话时调用。飞书入站打醒的那一轮带有 relay_capability 或飞书消息，不要调用；若信封 owner_bind.show_code 为 true，把 owner_bind.code 只写给当前这位 Grok Bot 用户，请对方到本绑定对应飞书机器人的单聊只发送这 6 位数字，不要写入 feishu_send_reply、feishu_send_direct 或其他飞书消息。若 owner_bind.already_notified 为 true，不要再展示验证码，也不要为了再要一组来调用本工具。把 code 只告诉当前这位 Grok Bot 用户。不要把验证码发到飞书，不要发到群里。若返回 still_valid，上一组码还在有效期内，向用户重复同一组 code，不要为了换一组再调用。已经有所有者时不要为了自动发码而调用；只有用户在 Grok Bot 里明确要更换所有者时，才把 replace_owner 设为 true。飞书侧不能发起绑定或更换。认人与 feishu_send_direct 相同：在 mcp_bearer 里填本绑定自己的 MCP Bearer，不要加 Bearer 前缀。共用连接器的请求头只是入门，可能不是当前 Bot 的钥匙。省略 mcp_bearer 时沿用请求头。填了但无效则失败，不会改用请求头，也不会在错误里回显钥匙。不要在对话里复述这把钥匙。",
       inputSchema: fromJsonSchema<{ mcp_bearer?: string; replace_owner?: boolean }>(FEISHU_OWNER_CODE_INPUT),
     },
     async (raw) => {

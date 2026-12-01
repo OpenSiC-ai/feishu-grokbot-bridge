@@ -11,8 +11,11 @@ import { sendFeishuComposedReply, sendFeishuTextReply } from "../feishu/reply";
 import { buildGrokDispatchBody } from "../grok/dispatch-body";
 import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
 import {
+  containsOpenOwnerCode,
   decideOwnerCode,
   isOwnerCodeText,
+  OWNER_BIND_ALREADY_INSTRUCTION,
+  OWNER_BIND_SHOW_INSTRUCTION,
   OWNER_BOUND_TEXT,
   OWNER_CODE_CLOSED_TEXT,
   OWNER_CODE_EXPIRED_TEXT,
@@ -23,6 +26,7 @@ import {
   OWNER_CODE_TTL_MS,
   OWNER_CODE_WRONG_TEXT,
   randomOwnerCode,
+  scrubOutboundText,
 } from "./owner-code";
 import { feishuEgressLive, grokDispatchLive, wantsFeishuEgress } from "../lib/egress";
 import { safeJsonForLog } from "../lib/redact";
@@ -33,6 +37,7 @@ import {
   newCorrelationId,
   directOutboundDedupKey,
   outboundDedupKey,
+  ownerNotifyKey,
 } from "../lib/id";
 import { STATUS_NOTICE_BATCH, TIMEOUT_NOTICE_TEXT, WAKE_NOTICE_TEXT } from "./status-notice";
 import { OwnerStoreError, type RelayStore, type StatusNoticeKind } from "../store/relay-store";
@@ -48,7 +53,7 @@ import {
   type KnownDirectTarget,
   type ResolvedDirectTarget,
 } from "./direct-target";
-import type { ParsedFeishuMessage, RelayContext } from "../types";
+import type { OwnerBindDispatch, ParsedFeishuMessage, RelayContext } from "../types";
 
 export type RelayOrchestratorDeps = {
   config: RelayConfig;
@@ -179,12 +184,20 @@ export class RelayOrchestrator {
     }
 
     const ownerOpenId = await this.deps.store.getBindingOwner(binding.bindingId);
+    let ownerBind: OwnerBindDispatch | undefined;
+    let ownerNotifyClaim: string | undefined;
+    if (!ownerOpenId) {
+      const prepared = await this.prepareUnboundOwnerPrompt(binding.bindingId);
+      ownerBind = prepared?.prompt;
+      ownerNotifyClaim = prepared?.claimedKey;
+    }
     const body = buildGrokDispatchBody({
       capabilityToken,
       correlationId,
       bindingId: binding.bindingId,
       grokBotId: binding.grokBotId,
       fromOwner: Boolean(ownerOpenId) && ownerOpenId === parsed.senderOpenId,
+      ownerBind,
       feishuAppId,
       chatId: parsed.chatId,
       chatKind: parsed.chatKind,
@@ -214,11 +227,16 @@ export class RelayOrchestrator {
     });
 
     if (!dispatch.ok) {
+      if (ownerNotifyClaim) await this.deps.store.releaseInboundDedup(ownerNotifyClaim);
       await this.quoteWakeNotice(binding, capabilityToken);
       await this.deps.store.deleteContext(capabilityToken);
       await this.deps.store.popLastTurn(binding.bindingId, parsed.chatId, parsed.senderOpenId, parsed.rootId, "user");
       await this.deps.store.releaseInboundDedup(inKey);
       return { action: "failed", detail: dispatch.error ?? "dispatch_failed" };
+    }
+
+    if (ownerNotifyClaim && !grokDispatchLive(this.deps.config, this.nowMs())) {
+      await this.deps.store.releaseInboundDedup(ownerNotifyClaim);
     }
 
     return {
@@ -229,6 +247,125 @@ export class RelayOrchestrator {
       relayCapability: capabilityToken,
       correlationId,
     };
+  }
+
+  /**
+   * Feishu woke an unbound binding. Reuse the open code, or mint one.
+   * The digits go in the envelope once per open code. A failed or suppressed
+   * dispatch releases that claim so the next inbound can show them.
+   * Does not replace an owner. A missing owner table does not stop the chat.
+   */
+  private async prepareUnboundOwnerPrompt(bindingId: string): Promise<
+    { prompt: OwnerBindDispatch; claimedKey?: string } | undefined
+  > {
+    const now = this.nowMs();
+    try {
+      const existing = await this.deps.store.getOwnerChallenge(bindingId);
+      if (existing && existing.state === "open" && existing.expiresAtMs > now) {
+        return this.claimOwnerPrompt(bindingId, existing.code, existing.expiresAtMs, existing.createdAtMs, now);
+      }
+      const code = randomOwnerCode();
+      await this.deps.store.putOwnerChallenge({
+        bindingId,
+        code,
+        expiresAtMs: now + OWNER_CODE_TTL_MS,
+        attempts: 0,
+        createdAtMs: now,
+        state: "open",
+      });
+      const stored = await this.deps.store.getOwnerChallenge(bindingId);
+      if (!stored || stored.state !== "open" || stored.expiresAtMs <= now) return undefined;
+      return this.claimOwnerPrompt(bindingId, stored.code, stored.expiresAtMs, stored.createdAtMs, now);
+    } catch (error) {
+      if (error instanceof OwnerStoreError) {
+        console.log(
+          safeJsonForLog({
+            msg: "owner_code",
+            binding_id: bindingId,
+            action: "prompt_skipped",
+            detail: "owner_store_unavailable",
+          })
+        );
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
+  private async claimOwnerPrompt(
+    bindingId: string,
+    code: string,
+    expiresAtMs: number,
+    createdAtMs: number,
+    now: number
+  ): Promise<{ prompt: OwnerBindDispatch; claimedKey?: string }> {
+    const key = ownerNotifyKey(bindingId, createdAtMs);
+    const claimed = await this.deps.store.markInboundOnce(key, Math.max(1, expiresAtMs - now), now);
+    const expiresInSec = Math.max(1, Math.ceil((expiresAtMs - now) / 1000));
+    if (!claimed) {
+      return {
+        prompt: {
+          show_code: false,
+          already_notified: true,
+          expires_in_sec: expiresInSec,
+          instruction: OWNER_BIND_ALREADY_INSTRUCTION,
+        },
+      };
+    }
+    return {
+      claimedKey: key,
+      prompt: {
+        show_code: true,
+        already_notified: false,
+        expires_in_sec: expiresInSec,
+        code,
+        instruction: OWNER_BIND_SHOW_INSTRUCTION,
+      },
+    };
+  }
+
+  private guardOutbound(
+    text: string,
+    images: ReplyImageInput[] | undefined,
+    code: string | undefined
+  ): { ok: true; text: string; images?: ReplyImageInput[]; removed: boolean } | { ok: false; error: "owner_code_blocked" } {
+    const scrubbed = scrubOutboundText(text, code);
+    if (scrubbed.leaked) return { ok: false, error: "owner_code_blocked" };
+    let removed = scrubbed.removed;
+    const kept: ReplyImageInput[] = [];
+    for (const image of images ?? []) {
+      const alt = image.alt ? scrubOutboundText(image.alt, code) : undefined;
+      if (alt?.leaked) return { ok: false, error: "owner_code_blocked" };
+      if (alt?.removed) removed = true;
+      const url = image.url ?? "";
+      const key = image.image_key ?? "";
+      if ((url && code && containsOpenOwnerCode(url, code)) || (key && code && containsOpenOwnerCode(key, code))) {
+        removed = true;
+        continue;
+      }
+      kept.push(alt?.removed ? { ...image, alt: alt.text } : image);
+    }
+    if (!scrubbed.text && kept.length === 0 && (removed || (code ? containsOpenOwnerCode(text, code) : false))) {
+      return { ok: false, error: "owner_code_blocked" };
+    }
+    return { ok: true, text: scrubbed.text, images: images ? kept : undefined, removed };
+  }
+
+  private rememberedOutboundText(text: string, code: string | undefined): string {
+    const scrubbed = scrubOutboundText(text, code);
+    if (scrubbed.leaked) return "";
+    return scrubbed.text;
+  }
+
+  private async currentOpenOwnerCode(bindingId: string): Promise<string | undefined> {
+    try {
+      const challenge = await this.deps.store.getOwnerChallenge(bindingId);
+      if (!challenge || challenge.state !== "open" || challenge.expiresAtMs <= this.nowMs()) return undefined;
+      return challenge.code;
+    } catch (error) {
+      if (error instanceof OwnerStoreError) return undefined;
+      throw error;
+    }
   }
 
   /**
@@ -385,6 +522,7 @@ export class RelayOrchestrator {
         fetchImpl: this.deps.fetchImpl,
         nowMs: () => this.nowMs(),
         uuidMaterial: `owner:${binding.bindingId}:${parsed.messageId}:${text}`,
+        openOwnerCode: await this.currentOpenOwnerCode(binding.bindingId),
       });
     } catch (error) {
       console.log(
@@ -410,6 +548,7 @@ export class RelayOrchestrator {
     dryRun?: boolean;
     suppressed?: string;
     error?: string;
+    owner_code_removed?: boolean;
   }> {
     const now = this.nowMs();
     const ctx = await this.deps.store.getContext(args.capabilityToken, now);
@@ -422,15 +561,17 @@ export class RelayOrchestrator {
       await this.clearThinkingReaction(binding, args.capabilityToken);
       return { ok: false, error: "turn_declined" };
     }
-
-    const trimmed = args.text.trim();
-    const planned = planOutboundReply(trimmed, args.images, args.format);
-    if (!planned.ok) return { ok: false, error: publicReplyError(planned.error) };
-
     if (ctx.replyCompleted) {
       await this.clearThinkingReaction(binding, args.capabilityToken);
       return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
     }
+
+    const openCode = await this.currentOpenOwnerCode(ctx.bindingId);
+    const guarded = this.guardOutbound(args.text, args.images, openCode);
+    if (!guarded.ok) return { ok: false, error: guarded.error };
+    const trimmed = guarded.text;
+    const planned = planOutboundReply(trimmed, guarded.images, args.format);
+    if (!planned.ok) return { ok: false, error: publicReplyError(planned.error) };
 
     const outKey = outboundDedupKey(args.capabilityToken);
     const claim = await this.deps.store.tryClaimOutbound({
@@ -462,12 +603,13 @@ export class RelayOrchestrator {
     const send = await sendFeishuComposedReply(
       binding,
       ctx,
-      { text: trimmed, format: args.format, images: args.images },
+      { text: trimmed, format: args.format, images: guarded.images },
       {
         egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
         liveUntilMs: this.deps.config.liveUntilMs,
         nowMs: () => this.nowMs(),
         fetchImpl: this.deps.fetchImpl,
+        openOwnerCode: openCode,
       }
     );
 
@@ -490,13 +632,19 @@ export class RelayOrchestrator {
       atMs: now,
     });
 
+    const remembered = this.rememberedOutboundText(send.storedText || trimmed, openCode);
     await this.deps.store.appendTurn(binding.bindingId, ctx.chatId, ctx.senderOpenId, ctx.rootId, {
       role: "assistant",
-      text: send.storedText || trimmed,
+      text: remembered,
     });
     await this.clearThinkingReaction(binding, args.capabilityToken);
 
-    return { ok: true, dryRun: send.dryRun, suppressed: send.suppressed };
+    return {
+      ok: true,
+      dryRun: send.dryRun,
+      suppressed: send.suppressed,
+      ...(guarded.removed ? { owner_code_removed: true } : {}),
+    };
   }
 
   async completeFeishuDirect(args: {
@@ -512,6 +660,7 @@ export class RelayOrchestrator {
     dryRun?: boolean;
     suppressed?: string;
     error?: string;
+    owner_code_removed?: boolean;
   }> {
     const now = this.nowMs();
     const binding = this.deps.config.bindings.find((item) => item.bindingId === args.bindingId);
@@ -525,8 +674,11 @@ export class RelayOrchestrator {
     const idempotencyKey = normalizeIdempotencyKey(args.idempotencyKey);
     if (!idempotencyKey) return { ok: false, error: "invalid_idempotency_key" };
 
-    const trimmed = args.text.trim();
-    const planned = planOutboundReply(trimmed, args.images, args.format);
+    const openCode = await this.currentOpenOwnerCode(binding.bindingId);
+    const guarded = this.guardOutbound(args.text, args.images, openCode);
+    if (!guarded.ok) return { ok: false, error: guarded.error };
+    const trimmed = guarded.text;
+    const planned = planOutboundReply(trimmed, guarded.images, args.format);
     if (!planned.ok) return { ok: false, error: publicReplyError(planned.error) };
 
     const known = await this.deps.store.listKnownDirectTargets(binding.bindingId);
@@ -606,13 +758,14 @@ export class RelayOrchestrator {
     const send = await sendFeishuComposedDirect(
       binding,
       target,
-      { text: trimmed, format: args.format, images: args.images },
+      { text: trimmed, format: args.format, images: guarded.images },
       {
         egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
         liveUntilMs: this.deps.config.liveUntilMs,
         nowMs: () => this.nowMs(),
         fetchImpl: this.deps.fetchImpl,
         uuidMaterial: outKey,
+        openOwnerCode: openCode,
       }
     );
 
@@ -659,11 +812,16 @@ export class RelayOrchestrator {
     if (target.kind === "p2p" && target.receiveIdType === "open_id" && chatId) {
       await this.deps.store.appendTurn(binding.bindingId, chatId, target.receiveId, undefined, {
         role: "assistant",
-        text: send.storedText || trimmed,
+        text: this.rememberedOutboundText(send.storedText || trimmed, openCode),
       });
     }
 
-    return { ok: true, dryRun: send.dryRun, suppressed: send.suppressed };
+    return {
+      ok: true,
+      dryRun: send.dryRun,
+      suppressed: send.suppressed,
+      ...(guarded.removed ? { owner_code_removed: true } : {}),
+    };
   }
 
   async declineFeishuReply(args: { capabilityToken: string }): Promise<{
@@ -765,6 +923,7 @@ export class RelayOrchestrator {
         liveUntilMs: this.deps.config.liveUntilMs,
         nowMs: () => this.nowMs(),
         uuidMaterial: `${capabilityToken}:notice:${kind}`,
+        openOwnerCode: await this.currentOpenOwnerCode(binding.bindingId),
       });
       if (!sent.ok && sent.outcome !== "unknown") {
         await this.deps.store.settleNotice(capabilityToken, "none");
@@ -954,6 +1113,7 @@ const PUBLIC_REPLY_ERRORS = new Set([
   "target_ambiguous",
   "target_invalid",
   "direct_rate_limited",
+  "owner_code_blocked",
   "unexpected_recipient_field",
   "turn_declined",
   "feishu_contact_permission",
