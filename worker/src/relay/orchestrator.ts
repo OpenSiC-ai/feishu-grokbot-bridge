@@ -369,9 +369,10 @@ export class RelayOrchestrator {
   }
 
   /**
-   * Issue or repeat this binding's owner code.
-   * Auto issue only when no owner is stored. replaceOwner is the explicit change path.
-   * A still-open code is returned as-is so one Grok turn cannot rotate it.
+   * Issue or repeat this binding's owner code when the tool is called.
+   * A missing owner does not push a code into a native Grok turn.
+   * replaceOwner is only the explicit change path.
+   * A still-open code is returned as-is so one call cannot rotate it.
    */
   async issueOwnerCode(args: { bindingId: string; replaceOwner: boolean }): Promise<
     | {
