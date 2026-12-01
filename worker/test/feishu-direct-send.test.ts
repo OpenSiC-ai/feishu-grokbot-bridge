@@ -411,7 +411,9 @@ describe("feishu_send_direct", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]?.url).toBe("https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id");
     expect(JSON.parse(sent[0]!.body)).toMatchObject({ receive_id: GROUP_ID, msg_type: "text" });
-    expect(contactApiCalls(calls)).toHaveLength(0);
+    const contact = contactApiCalls(calls);
+    expect(contact.every((call) => call.url.includes("/contact/v3/users/ou_groupmember0000001"))).toBe(true);
+    expect(contact.some((call) => call.url.includes("/scopes") || call.url.includes("find_by_department"))).toBe(false);
     expect(joinedChatApiCalls(calls)).toHaveLength(0);
   });
 

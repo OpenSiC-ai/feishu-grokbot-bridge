@@ -133,7 +133,11 @@ describe("binding settings", () => {
     expect(fromEnv.action).toBe("dispatched");
     expect(fromEmptyTable.action).toBe("dispatched");
     expect(fromEnv.detail).toBe(fromEmptyTable.detail);
-    expect(urls).toEqual(["https://grok.example/pilot", "https://grok.example/pilot"]);
+    expect(urls.filter((url) => url.includes("grok.example"))).toEqual([
+      "https://grok.example/pilot",
+      "https://grok.example/pilot",
+    ]);
+    expect(urls.filter((url) => !url.includes("grok.example")).every((url) => url.includes("tenant_access_token"))).toBe(true);
   });
 
   it("routes two bindings apart and does not let the settings row replace the pilot", async () => {

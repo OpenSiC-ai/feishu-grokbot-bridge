@@ -57,7 +57,7 @@ mcp:
   tool: feishu_send_reply
   # 另有 feishu_send_direct。主动发信在参数 mcp_bearer 里带调用方自己的 MCP Bearer；省略才沿用请求头。交叉会话守卫已在代码里。群 @ 临时近期上下文，以及单聊引用回复的 message.replied_to，都尚未部署，见 docs/STAGE_FEISHU_CHAT_ZH.md
   # 蒋思橙的 Bearer 仍是 RELAY_MCP_HTTP_BEARER。其他绑定的 MCP Bearer 在 binding_settings.mcp_http_bearer，URL 仍是 /mcp。钥匙只放在对应 Bot 自己的记忆或私聊，不要写进仓库。
-  # 绑定所有者：未绑定的飞书入站会在派发信封的 owner_bind 里带验证码（只给 Grok Bot 用户看）。show_code 为 true 时把 code 写给用户，不要写入 feishu_send_reply / feishu_send_direct。already_notified 为 true 时不要再展示，也不要调用 feishu_owner_code。正常的 Grok Bot 对话不经过飞书中转，未绑定不要自动调用 feishu_owner_code。仅当用户在这次对话里明确要求查询是否已绑定所有者，或明确要求发起或完成绑定流程时才调用，原样把 code 告诉用户，请对方到这个机器人的飞书单聊只发送这 6 位数字。若返回 still_valid，重复同一组未过期的码。认人同样带 mcp_bearer。更换所有者仍须用户明确要求，才传 replace_owner=true。from_owner 由中转填写。见 docs/STAGE_FEISHU_CHAT_ZH.md。
+  # 绑定所有者：未绑定的飞书入站会在派发信封的 owner_bind 里带验证码（只给 Grok Bot 用户看）。show_code 为 true 时把 code 写给用户，不要写入 feishu_send_reply / feishu_send_direct。already_notified 为 true 时不要再展示，也不要调用 feishu_owner_code。正常的 Grok Bot 对话不经过飞书中转，未绑定不要自动调用 feishu_owner_code。仅当用户在这次对话里明确要求查询是否已绑定所有者，或明确要求发起或完成绑定流程时才调用，原样把 code 告诉用户，请对方到这个机器人的飞书单聊只发送这 6 位数字。若返回 still_valid，重复同一组未过期的码。认人同样带 mcp_bearer。更换所有者仍须用户明确要求，才传 replace_owner=true。from_whom 由中转填写，含 open_id、可选 name、is_owner。is_owner 为 true 时把对方当作这个 Grok Bot 使用者在飞书里的分身；为 false 时按显示名当作另一个人，没有名字时也不要当作使用者。回答只用这个人自己的 prior_turns / earlier_summary，不要把其他人的飞书会话编进来。保持这个 Bot 已有的身份、项目职责和记忆，不要因为说话人不是所有者就丢掉项目角色。不要声称看到了 Grok Bot 原生私聊全文，也不要把那份私聊原文当成对同事可说的内容。回飞书时不要把 open_id 念出来。不要自己比对飞书 open_id。见 docs/STAGE_FEISHU_CHAT_ZH.md。
 ```
 
 ## 字段怎么用

@@ -58,6 +58,22 @@ export type OwnerBindDispatch = {
   code?: string;
 };
 
+/**
+ * Who sent this Feishu inbound. The relay fills every field.
+ * The bot reads this object and does not compare Feishu ids or query the store.
+ */
+export type FromWhom = {
+  /** Sender open_id under this Feishu app. Same id kind as binding_owner. Not user_id. */
+  open_id: string;
+  /** Contact display name. Omitted when unknown. Never an open_id or a truncation of one. */
+  name?: string;
+  /**
+   * True only when this binding already has an owner and the sender open_id is that owner.
+   * False when nobody is bound yet, or the sender is someone else. Chat still proceeds.
+   */
+  is_owner: boolean;
+};
+
 export type GrokWebhookDispatchBody = {
   relay_capability: string;
   correlation_id: string;
@@ -71,12 +87,8 @@ export type GrokWebhookDispatchBody = {
   skip_if_no_reply: string;
   binding_id: string;
   grok_bot_id?: string;
-  /**
-   * True when this binding already has an owner and the sender open_id is that owner.
-   * The relay compares them. The bot does not match Feishu ids itself.
-   * False when nobody is bound yet, or the sender is someone else. Chat still proceeds.
-   */
-  from_owner: boolean;
+  /** Speaker identity. Replaces a top-level from_owner boolean. */
+  from_whom: FromWhom;
   /**
    * Present only when this binding has no owner yet.
    * `code` is included on the one wake that should show it to the Grok Bot user.

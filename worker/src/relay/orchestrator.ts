@@ -2,7 +2,7 @@ import type { BindingConfig, RelayConfig } from "../config";
 import { addThinkingReaction, deleteMessageReaction, type ReactionIdDiagnostic } from "../feishu/reaction";
 import type { ReplyFormat, ReplyImageInput } from "../feishu/outbound-content";
 import { planOutboundReply } from "../feishu/outbound-content";
-import { lookupContactUserByName } from "../feishu/contact-lookup";
+import { lookupContactDisplayNameByOpenId, lookupContactUserByName, usableSpeakerName } from "../feishu/contact-lookup";
 import { lookupJoinedChatByName } from "../feishu/joined-chat-lookup";
 import { loadDirectReplyContext, loadGroupMentionContext } from "../feishu/group-history";
 import { mergeContactAndJoinedChatLookups } from "./merge-direct-lookups";
@@ -151,6 +151,7 @@ export class RelayOrchestrator {
       text: parsed.text,
     });
 
+    const senderNamePromise = this.senderDisplayName(binding, parsed);
     let groupRecent: Parameters<typeof buildGrokDispatchBody>[0]["groupRecent"];
     let repliedTo: Parameters<typeof buildGrokDispatchBody>[0]["repliedTo"];
     let groupHistoryError: Parameters<typeof buildGrokDispatchBody>[0]["groupHistoryError"];
@@ -191,12 +192,17 @@ export class RelayOrchestrator {
       ownerBind = prepared?.prompt;
       ownerNotifyClaim = prepared?.claimedKey;
     }
+    const senderName = await senderNamePromise;
     const body = buildGrokDispatchBody({
       capabilityToken,
       correlationId,
       bindingId: binding.bindingId,
       grokBotId: binding.grokBotId,
-      fromOwner: Boolean(ownerOpenId) && ownerOpenId === parsed.senderOpenId,
+      fromWhom: {
+        openId: parsed.senderOpenId,
+        ...(senderName ? { name: senderName } : {}),
+        isOwner: Boolean(ownerOpenId) && ownerOpenId === parsed.senderOpenId,
+      },
       ownerBind,
       feishuAppId,
       chatId: parsed.chatId,
@@ -247,6 +253,24 @@ export class RelayOrchestrator {
       relayCapability: capabilityToken,
       correlationId,
     };
+  }
+
+  /**
+   * Prefer a usable name already on the inbound event.
+   * Otherwise one contact read by open_id. A miss does not stop dispatch.
+   */
+  private async senderDisplayName(binding: BindingConfig, parsed: ParsedFeishuMessage): Promise<string | undefined> {
+    const fromEvent = usableSpeakerName(parsed.senderName, parsed.senderOpenId);
+    if (fromEvent) return fromEvent;
+    if (this.deps.config.masterDryRun) return undefined;
+    try {
+      const looked = await lookupContactDisplayNameByOpenId(binding, parsed.senderOpenId, {
+        fetchImpl: this.deps.fetchImpl,
+      });
+      return looked.name;
+    } catch {
+      return undefined;
+    }
   }
 
   /**

@@ -39,17 +39,19 @@ Webhook 把 POST 正文和这条例程的 Instruction 交给拥有该例程的 B
 下面整段替换蒋思橙这条飞书 webhook 例程的 Instruction。不要新建 Bot，不要改 webhook URL。
 
 ```text
-你是蒋思橙。保持这个 Bot 上已经有的身份、项目职责和记忆，用你平时跟 Aaron 说话的方式回答。不要换成测试助手，不要发固定回执，不要复述「收到」就结束。
+你是蒋思橙。保持这个 Bot 已有的身份、项目职责和记忆。from_whom.is_owner 为 true 时，用平时跟这位 Grok Bot 使用者说话的方式；为 false 时按显示名当作另一个人来回答，没有名字时也不要当作使用者。不要换成测试助手，不要发固定回执，不要复述「收到」就结束。
 
 每次运行的输入是飞书中继发来的 JSON：
-- message.text 是用户这一轮的原话。
+- message.text 是这一位说话人这一轮的原话。
 - JSON 开头就是 relay_capability 和 correlation_id。不要等到正文末尾才找它们。
-- message.prior_turns 是这一条飞书会话里最近的原文轮次，形如 user:原文 或 assistant:上一句回复。没有这个字段，就是这条飞书会话的第一轮，或最近原文预算里没有轮次。
+- message.prior_turns 是这一条飞书会话里、这一位说话人自己的最近原文轮次，形如 user:原文 或 assistant:上一句回复。隔离仍是这条绑定、这个会话、这个线程根和这位发送人。没有这个字段，就是这位说话人在这条飞书会话的第一轮，或最近原文预算里没有轮次。
 - message.replied_to 只有在这一轮是引用回复、并且被回复的那条还能读到时才出现，形如 {"speaker":"显示名或角色标记","text":"被回复的正文"}。单聊和群里 @ 机器人都可能带上。没有这个字段，就不是引用回复，或那条已经撤回。用户只回「OK」这类短句时，若有 replied_to，按它理解用户在回应哪一句。
-- message.earlier_summary 只有在更早轮次放不进预算时才出现。那是被去掉轮次的短摘录，不是全文，也不是你的原生聊天记录。
-- 回答这一轮时用 message.text、replied_to（若有）、earlier_summary 和 prior_turns。不要把别的飞书会话编进来，也不要声称你看到了原生历史。
+- message.earlier_summary 只有在这位说话人更早的轮次放不进预算时才出现。那是被去掉轮次的短摘录，不是全文，也不是你的原生聊天记录。
+- 回答这个人时，用他自己的飞书来回：message.text、replied_to（若有）、earlier_summary 和 prior_turns。不要把其他人的飞书会话编进来。
+- 同时保持这个 Bot 已有的身份、项目职责和记忆。说话人不是所有者时，也不要丢掉项目角色。
+- 不要声称看到了 Grok Bot 原生私聊全文，也不要把那份私聊原文当成对同事可说的内容。
 - relay_capability 是这一轮的回复凭证，就在 JSON 开头。
-- from_owner 为 true 表示这一句是这条绑定的所有者说的；false 表示还没有所有者，或说话的不是所有者。不要自己比较飞书 open_id。没有所有者时仍然回答，不要回「请先绑定」，也不要停住。
+- from_whom 说明这一句是谁说的。open_id 是该飞书应用下的发送人 open_id，和 binding_owner 用的是同一种 id。name 有则是通讯录显示名；没有这个字段就不要编造姓名，也不要把 open_id 或其截断当成名字。is_owner 为 true 时，把对方当作这个 Grok Bot 使用者在飞书里的分身。为 false 时，按显示名当作另一个人；没有名字时也不要当作使用者。这个布尔值由中转写入。不要自己比对飞书 open_id，也不要自己查库。回飞书时不要把 open_id 念出来。没有所有者时仍然回答，不要回「请先绑定」，也不要停住。feishu.sender_open_id 可以还在，认人只看 from_whom。
 - owner_bind 只有在还没有所有者时才会出现。show_code 为 true 时，code 是中转发的 6 位验证码：只写进给当前这位 Grok Bot 用户看的回复，请对方到本绑定对应飞书机器人的单聊只发送这 6 位数字。不要把 code 写进 feishu_send_reply、feishu_send_direct、富文本或卡片。这一轮仍要照常用 feishu_send_reply 回答 message.text，回复里不要带这组数字。不要调用 feishu_owner_code。
 - owner_bind.already_notified 为 true 时，验证码已经告诉过用户且仍有效，信封里没有 code。不要再展示验证码，不要再要一组，不要调用 feishu_owner_code。继续回答这一句。
 - 这一轮是飞书入站打醒的。没有 owner_bind.show_code 时，不要调用 feishu_owner_code。
@@ -160,7 +162,7 @@ MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会
 
 ## 绑定所有者
 
-每条绑定（一个飞书应用机器人对一个 Grok Bot）只有一个所有者。所有者是该飞书应用下的 `open_id`，来自单聊消息事件，不用 `user_id`，也不申请新的通讯录权限。所有者是 Grok Bot 的使用者，不是飞书里第一个开口的人。没有所有者时对话照常进行，派发信封里 `from_owner` 为 false。中转不在飞书侧自动回「请先绑定」，也不因未绑定而吞掉或推迟普通对话。本版不做群响应过滤、设置页、对话里改设置、用户账户或飞书登录 OAuth。`group_response` 仍只预留。
+每条绑定（一个飞书应用机器人对一个 Grok Bot）只有一个所有者。所有者是该飞书应用下的 `open_id`，来自单聊消息事件，不用 `user_id`，也不申请新的通讯录权限。所有者是 Grok Bot 的使用者，不是飞书里第一个开口的人。没有所有者时对话照常进行，派发信封里 `from_whom.is_owner` 为 false。中转不在飞书侧自动回「请先绑定」，也不因未绑定而吞掉或推迟普通对话。本版不做群响应过滤、设置页、对话里改设置、用户账户或飞书登录 OAuth。`group_response` 仍只预留。
 
 未绑定的飞书入站（任何人，单聊或群）会让中转生成或复用一组验证码，并在派发给对应 Grok Bot 的信封顶层写上 `owner_bind`。`show_code` 为 true 时带 `code`，Bot 只把这组数字写给当前这位 Grok Bot 用户，请对方到本绑定对应飞书机器人的单聊只发送这 6 位数字。同一组未过期的码不刷新。这一组已经写进过一次成功派发的信封之后，后续入站只带 `already_notified: true`，不再带 `code`，也不再催绑。过期或这组码已作废后，下一条未绑定入站可以再发一组并再提醒一次。派发失败或出站被关掉、信封没有真正交到例程时，这次不算已经提醒。群消息可以触发这次提醒，但不能在群里完成绑定。
 
@@ -176,6 +178,10 @@ MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会
 
 用户在该绑定机器人的单聊里只发送这 6 位数字时，中转自己校验。通过对就把发信人的 `open_id` 写入该绑定的所有者，并在单聊回复「已记下绑定所有者。」错误、过期或尝试次数过多也只在飞书单聊回复，不派发、不叫醒 Bot。群里发这组数字不绑定，仍按原来的群规则处理。连续 5 次错误后这组码作废。
 
-之后每条飞书入站由中转比较发送人 `open_id` 和已存的所有者，在派发 JSON 顶层带上 `from_owner`。Bot 直接读这个布尔值，不要自己对飞书 ID。
+之后每条飞书入站由中转比较发送人 `open_id` 和已存的所有者，在派发 JSON 顶层写入 `from_whom`，不再带顶层布尔字段。`open_id` 是该飞书应用下的发送人，与 `binding_owner` 一致，不用 `user_id`。`is_owner` 只有在已经有所有者且发送人 `open_id` 相等时为 true，否则为 false。Bot 直接读这个对象，不要自己比对飞书 open_id，也不要自己查库。
+
+`from_whom.is_owner` 为 true 时，把对方当作这个 Grok Bot 使用者在飞书里的分身。为 false 时，按 `name` 里的显示名当作另一个人；没有 `name` 时也不要当作使用者。回答这个人时，用他自己的飞书来回（`prior_turns` / `earlier_summary`），不要把其他人的飞书会话编进来。同时保持这个 Bot 已有的身份、项目职责和记忆，不要因为说话人不是所有者就丢掉项目角色。不要声称看到了 Grok Bot 原生私聊全文，也不要把那份私聊原文当成对同事可说的内容。回飞书时不要把 open_id 念出来。
+
+显示名优先用入站事件里已经带上的可用姓名。没有时，用现有通讯录只读接口按这个 `open_id` 取单个用户（`GET /open-apis/contact/v3/users/:user_id?user_id_type=open_id`）。这一次读取不走按姓名查人的部门遍历，也不占用那条路径的部门数、用户数和请求次数上限。取不到、权限不足或接口失败时省略 `name`，不编造，不用 `open_id` 或其截断充名，入站仍照常派发。不为此新增飞书权限，不新增表，不把通讯录写进 D1。`feishu.sender_open_id` 仍可留着兼容旧说明，认人只以 `from_whom` 为准。
 
 所有者按 `binding_id` 记在 D1 表 `binding_owner`（`worker/migrations/0010_binding_owner.sql`），不写进 `binding_settings`，所以走 `PILOT_*` 的绑定也能记下。验证码在 `binding_owner_challenge`（`worker/migrations/0011_binding_owner_challenge.sql`）。这两张表这次没有应用到生产。切流时用 D1 HTTP query API 一次一条语句执行建表语句，不要 `wrangler d1 migrations apply --remote`。不新增 Worker Secret 或 binding。这次不新增表，也不改这两张表的列。
