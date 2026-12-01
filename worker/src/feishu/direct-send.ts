@@ -1,10 +1,11 @@
 import type { BindingConfig } from "../config";
 import type { LiveUntilMs } from "../lib/live-window";
+import { scrubFeishuContent } from "../relay/owner-code";
 import { CHAT_ID_RE, OPEN_ID_RE, type ResolvedDirectTarget } from "../relay/direct-target";
 import { downloadPublicImage, uploadMessageImage } from "./image-transfer";
 import { applyUploadedImages, planOutboundReply, type ReplyFormat, type ReplyImageInput } from "./outbound-content";
 import { feishuOrigin, fetchTenantToken, fetchWithTimeout } from "./tenant";
-import type { FeishuSendResult } from "./reply";
+import { guardOutboundParts, type FeishuSendResult } from "./reply";
 
 export type FeishuDirectDeps = {
   egressLive: boolean;
@@ -16,6 +17,8 @@ export type FeishuDirectDeps = {
   nowMs?: () => number;
   /** Feishu dedups identical uuids for one hour. */
   uuidMaterial: string;
+  /** Open owner challenge. Stripped or blocked before any Feishu POST. Never logged. */
+  openOwnerCode?: string;
 };
 
 const APP_ID_RE = /^cli_[A-Za-z0-9]{4,64}$/;
@@ -27,10 +30,12 @@ export async function sendFeishuComposedDirect(
   args: { text: string; format?: ReplyFormat; images?: ReplyImageInput[] },
   deps: FeishuDirectDeps
 ): Promise<FeishuSendResult> {
-  const planned = planOutboundReply(args.text, args.images, args.format);
+  const guarded = guardOutboundParts(args.text, args.images, deps.openOwnerCode);
+  if (!guarded.ok) return { ok: false, dryRun: !deps.egressLive, error: guarded.error };
+  const planned = planOutboundReply(guarded.text, guarded.images, args.format);
   if (!planned.ok) return { ok: false, dryRun: false, error: planned.error };
   if (!deps.egressLive) {
-    return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled", storedText: args.text.trim() };
+    return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled", storedText: guarded.text };
   }
   if (planned.plan.kind === "text") {
     return deliverFeishuDirect(binding, target, { msg_type: "text", content: { text: planned.plan.text } }, deps, planned.plan.text);
@@ -69,6 +74,9 @@ async function deliverFeishuDirect(
   deps: FeishuDirectDeps,
   storedText: string
 ): Promise<FeishuSendResult> {
+  const guarded = scrubFeishuContent(message.content, deps.openOwnerCode);
+  if (!guarded.ok) return { ok: false, dryRun: false, error: guarded.error, storedText };
+  const safeMessage = { ...message, content: guarded.content };
   if (!deps.egressLive) {
     return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled", storedText };
   }
@@ -108,8 +116,8 @@ async function deliverFeishuDirect(
         },
         body: JSON.stringify({
           receive_id: target.receiveId,
-          msg_type: message.msg_type,
-          content: JSON.stringify(message.content),
+          msg_type: safeMessage.msg_type,
+          content: JSON.stringify(safeMessage.content),
           uuid,
         }),
       },

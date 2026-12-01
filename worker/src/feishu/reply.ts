@@ -1,5 +1,6 @@
 import type { BindingConfig } from "../config";
 import type { LiveUntilMs } from "../lib/live-window";
+import { scrubFeishuContent, scrubOutboundText } from "../relay/owner-code";
 import type { RelayContext } from "../types";
 import { downloadPublicImage, uploadMessageImage } from "./image-transfer";
 import { applyUploadedImages, planOutboundReply, type ReplyFormat, type ReplyImageInput } from "./outbound-content";
@@ -29,6 +30,8 @@ export type FeishuReplyDeps = {
   nowMs?: () => number;
   /** Feishu dedups identical uuids for one hour. */
   uuidMaterial?: string;
+  /** Open owner challenge. Stripped or blocked before any Feishu POST. Never logged. */
+  openOwnerCode?: string;
 };
 
 const MESSAGE_ID_RE = /^om_[A-Za-z0-9]{8,128}$/;
@@ -47,8 +50,12 @@ export async function sendFeishuTextReply(
   text: string,
   deps: FeishuReplyDeps
 ): Promise<FeishuSendResult> {
+  const scrubbed = scrubOutboundText(text, deps.openOwnerCode);
+  if (scrubbed.leaked || (scrubbed.removed && !scrubbed.text)) {
+    return { ok: false, dryRun: !deps.egressLive, error: "owner_code_blocked" };
+  }
   if (!deps.egressLive) {
-    return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled" };
+    return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled", storedText: scrubbed.text };
   }
 
   const origin = feishuOrigin(binding.feishuDomain);
@@ -59,7 +66,7 @@ export async function sendFeishuTextReply(
   if (!MESSAGE_ID_RE.test(ctx.messageId)) {
     return { ok: false, dryRun: false, error: "feishu_reply_target_invalid" };
   }
-  const replyText = text.trim();
+  const replyText = scrubbed.text;
   if (!replyText) return { ok: false, dryRun: false, error: "empty_text" };
   if (replyText.length > MAX_TEXT) return { ok: false, dryRun: false, error: "text_too_long" };
   const sent = await deliverFeishuReply(binding, ctx, { msg_type: "text", content: { text: replyText } }, deps);
@@ -72,9 +79,13 @@ export async function sendFeishuComposedReply(
   args: { text: string; format?: ReplyFormat; images?: ReplyImageInput[] },
   deps: FeishuReplyDeps
 ): Promise<FeishuSendResult> {
-  const planned = planOutboundReply(args.text, args.images, args.format);
+  const guarded = guardOutboundParts(args.text, args.images, deps.openOwnerCode);
+  if (!guarded.ok) return { ok: false, dryRun: !deps.egressLive, error: guarded.error };
+  const planned = planOutboundReply(guarded.text, guarded.images, args.format);
   if (!planned.ok) return { ok: false, dryRun: false, error: planned.error };
-  if (!deps.egressLive) return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled", storedText: args.text.trim() };
+  if (!deps.egressLive) {
+    return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled", storedText: guarded.text };
+  }
   if (planned.plan.kind === "text") return sendFeishuTextReply(binding, ctx, planned.plan.text, deps);
 
   const fetchImpl = deps.fetchImpl ?? fetch;
@@ -103,12 +114,40 @@ export async function sendFeishuComposedReply(
   return sent.ok ? { ...sent, storedText: markdown } : sent;
 }
 
+export function guardOutboundParts(
+  text: string,
+  images: ReplyImageInput[] | undefined,
+  code: string | undefined
+): { ok: true; text: string; images?: ReplyImageInput[] } | { ok: false; error: "owner_code_blocked" } {
+  const scrubbed = scrubOutboundText(text, code);
+  if (scrubbed.leaked) return { ok: false, error: "owner_code_blocked" };
+  let removed = scrubbed.removed;
+  const kept: ReplyImageInput[] = [];
+  for (const image of images ?? []) {
+    const alt = image.alt ? scrubOutboundText(image.alt, code) : undefined;
+    if (alt?.leaked) return { ok: false, error: "owner_code_blocked" };
+    if (alt?.removed) removed = true;
+    const url = image.url ?? "";
+    const key = image.image_key ?? "";
+    if ((url && code && scrubOutboundText(url, code).removed) || (key && code && scrubOutboundText(key, code).removed)) {
+      removed = true;
+      continue;
+    }
+    kept.push(alt?.removed ? { ...image, alt: alt.text } : image);
+  }
+  if (!scrubbed.text && kept.length === 0 && removed) return { ok: false, error: "owner_code_blocked" };
+  return { ok: true, text: scrubbed.text, images: images ? kept : undefined };
+}
+
 async function deliverFeishuReply(
   binding: BindingConfig,
   ctx: RelayContext,
   message: { msg_type: "text" | "post"; content: unknown },
   deps: FeishuReplyDeps
 ): Promise<FeishuSendResult> {
+  const guarded = scrubFeishuContent(message.content, deps.openOwnerCode);
+  if (!guarded.ok) return { ok: false, dryRun: false, error: guarded.error };
+  const safeMessage = { ...message, content: guarded.content };
   if (!deps.egressLive) {
     return { ok: true, dryRun: true, suppressed: "feishu_egress_disabled" };
   }
@@ -143,8 +182,8 @@ async function deliverFeishuReply(
           "Content-Type": "application/json; charset=utf-8",
         },
         body: JSON.stringify({
-          msg_type: message.msg_type,
-          content: JSON.stringify(message.content),
+          msg_type: safeMessage.msg_type,
+          content: JSON.stringify(safeMessage.content),
           uuid,
         }),
       },

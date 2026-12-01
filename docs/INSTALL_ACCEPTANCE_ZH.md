@@ -4,7 +4,7 @@
 
 ## 一对现有 Grok Bot
 
-一个 `binding_id` 对一个已经存在的 Grok Bot 例程，再对一个飞书应用。Worker 把飞书消息 POST 到该例程的 webhook，MCP 工具 `feishu_send_reply` 收 `relay_capability` 和 `text`，也可以带 Markdown 和 `images`。不能改传 `chat_id`、`open_id` 或 `bot_id`。派发 JSON 顶层有 `from_owner`：中转已经比过这条绑定的所有者，Bot 不要自己对飞书 ID。没有所有者时这个字段是 false，对话不因此被拦住。另外有 `feishu_send_direct`（主动发送，只认显示名或别名，不消费 capability；此版本已含按显示名查通讯录与按已加入群名解析。从飞书当前对话向另一会话主动发信时，省略 target 或命中当前对话会返回 `use_feishu_send_reply`，命中另一个人或群则允许发出；主动发信优先用请求体 `mcp_bearer` 里调用方自己的 MCP Bearer 认人，省略时才用请求头，见 `docs/STAGE_FEISHU_CHAT_ZH.md`）。绑定所有者用 `feishu_owner_code`：码只在 Grok Bot 对话里展示，用户到该机器人的飞书单聊发送这 6 位数字后，中转把事件里的 `open_id` 写入 `binding_owner`。走 `PILOT_*` 的绑定也能记下，不迁进设置表。群里 @ 到机器人时，仓库里另有尚未部署的本轮临时群上下文（`message.group_recent` / `message.replied_to`），不写入长期 `prior_turns`，也不订阅群全量消息。单聊引用回复（入站事件带 `parent_id`）会在同一封包里带上 `message.replied_to`（被回复消息的显示名和正文）；没有 `parent_id` 则没有这个字段。单聊不为此拉取 `group_recent` 或群历史，也不写入 `prior_turns`。这一段也还没部署，见 `docs/STAGE_FEISHU_CHAT_ZH.md`。这里不调用 xAI 模型 API。上下文是 Worker 按 binding、会话、线程根消息和发送人分开保存的历史，随 webhook 交给既有例程。
+一个 `binding_id` 对一个已经存在的 Grok Bot 例程，再对一个飞书应用。Worker 把飞书消息 POST 到该例程的 webhook，MCP 工具 `feishu_send_reply` 收 `relay_capability` 和 `text`，也可以带 Markdown 和 `images`。不能改传 `chat_id`、`open_id` 或 `bot_id`。派发 JSON 顶层有 `from_owner`：中转已经比过这条绑定的所有者，Bot 不要自己对飞书 ID。没有所有者时这个字段是 false，对话不因此被拦住。另外有 `feishu_send_direct`（主动发送，只认显示名或别名，不消费 capability；此版本已含按显示名查通讯录与按已加入群名解析。从飞书当前对话向另一会话主动发信时，省略 target 或命中当前对话会返回 `use_feishu_send_reply`，命中另一个人或群则允许发出；主动发信优先用请求体 `mcp_bearer` 里调用方自己的 MCP Bearer 认人，省略时才用请求头，见 `docs/STAGE_FEISHU_CHAT_ZH.md`）。绑定所有者：未绑定的飞书入站（单聊或群）会在派发信封的 `owner_bind` 里向 Grok Bot 使用者发一次验证码；同一组未过期的码不刷新，之后用 `already_notified` 且不再附带数字。对话不因此被拦住，`from_owner` 仍为 false。Grok Bot 原生对话仍可用 `feishu_owner_code`。用户到该机器人的飞书单聊发送这 6 位数字后，中转把事件里的 `open_id` 写入 `binding_owner`。群里发数字不绑定。出站正文若含当前验证码，中转会去掉后再发，或在去不干净时不发。走 `PILOT_*` 的绑定也能记下，不迁进设置表，也不新增表。群里 @ 到机器人时，仓库里另有尚未部署的本轮临时群上下文（`message.group_recent` / `message.replied_to`），不写入长期 `prior_turns`，也不订阅群全量消息。单聊引用回复（入站事件带 `parent_id`）会在同一封包里带上 `message.replied_to`（被回复消息的显示名和正文）；没有 `parent_id` 则没有这个字段。单聊不为此拉取 `group_recent` 或群历史，也不写入 `prior_turns`。这一段也还没部署，见 `docs/STAGE_FEISHU_CHAT_ZH.md`。这里不调用 xAI 模型 API。上下文是 Worker 按 binding、会话、线程根消息和发送人分开保存的历史，随 webhook 交给既有例程。
 
 ## 文件
 
@@ -26,7 +26,7 @@ node connector/drill-install.mjs
 
 ## 本次离线结果
 
-`cd worker && npm test` 退出码 0。单元 20 个文件 167 项。workerd `unstable_dev` 7 个文件 25 项。合计 192 项通过，0 失败。其中 `feishu-multibinding.unstable-dev.test.ts` 和 `owner-binding.unstable-dev.test.ts` 打的是 Worker 的 HTTP 入口。`offline-isolate.test.ts` 用 `D1RelayStore` 和 `worker/migrations/0001_relay_schema.sql` 在本机 sqlite 上检查 webhook `prior_turns`。Grok 例程自己有没有按 `prior_turns` 记上下文，没有验证。这 192 项不是独立验收从 bundle 抽函数的那一套，也不是真实飞书往返。绑定所有者覆盖了发码、单聊校验成功且不派发、群里发码不绑定、错误与过期、同一轮不刷新、过期后可发新码、更换须显式发起、PILOT 绑定可存所有者、入站 `from_owner` 真与假、无效 `mcp_bearer` 失败关闭。
+`cd worker && npm test` 退出码 0。单元 20 个文件 171 项。workerd `unstable_dev` 7 个文件 25 项。合计 196 项通过，0 失败。其中 `feishu-multibinding.unstable-dev.test.ts` 和 `owner-binding.unstable-dev.test.ts` 打的是 Worker 的 HTTP 入口。`offline-isolate.test.ts` 用 `D1RelayStore` 和 `worker/migrations/0001_relay_schema.sql` 在本机 sqlite 上检查 webhook `prior_turns`。Grok 例程自己有没有按 `prior_turns` 记上下文，没有验证。这 196 项不是独立验收从 bundle 抽函数的那一套，也不是真实飞书往返。绑定所有者覆盖了：未绑定飞书入站发码并写入信封、仍派发普通对话、群入站可触发但不绑定、同一组未过期的码不刷新且不重复交给模型、出站含当前验证码被去掉或拦下、已绑定后不再发码、原 `feishu_owner_code` 路径、单聊校验成功且不派发、错误与过期、更换须显式发起、PILOT 绑定可存所有者、入站 `from_owner` 真与假、无效 `mcp_bearer` 失败关闭。
 
 `node connector/drill-install.mjs` 退出码 0：`example_errors` 为空，`bad_secret_rejected=true`，`real_account_config_verified=false`。
 

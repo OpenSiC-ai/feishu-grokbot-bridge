@@ -153,7 +153,52 @@ describe("binding owner inside workerd", () => {
       });
       expect(grouped.status).toBe(200);
       expect(grokPosts.length).toBe(beforeGroup + 1);
-      expect(JSON.parse(grokPosts.at(-1) ?? "{}")).toMatchObject({ from_owner: false });
+      const groupEnvelope = JSON.parse(grokPosts.at(-1) ?? "{}") as {
+        from_owner: boolean;
+        relay_capability: string;
+        owner_bind?: { show_code?: boolean; already_notified?: boolean; code?: string };
+        message?: { text?: string };
+      };
+      expect(groupEnvelope).toMatchObject({ from_owner: false });
+      expect(groupEnvelope.message?.text).toBe(issued.code);
+      expect(groupEnvelope.owner_bind).toMatchObject({ show_code: true, already_notified: false, code: issued.code });
+
+      const beforeFollow = grokPosts.length;
+      const follow = await inbound({ messageId: "om_ownerworkerfollow1", chatType: "p2p", text: "继续说" });
+      expect(follow.status).toBe(200);
+      expect(JSON.parse(follow.body)).toMatchObject({ ok: true, action: "dispatched" });
+      expect(grokPosts.length).toBe(beforeFollow + 1);
+      const followEnvelope = JSON.parse(grokPosts.at(-1) ?? "{}") as {
+        relay_capability: string;
+        owner_bind?: { show_code?: boolean; already_notified?: boolean; code?: string };
+        message?: { text?: string };
+      };
+      expect(followEnvelope.message?.text).toBe("继续说");
+      expect(followEnvelope.owner_bind).toMatchObject({ show_code: false, already_notified: true });
+      expect(followEnvelope.owner_bind?.code).toBeUndefined();
+      expect(JSON.stringify(followEnvelope.owner_bind)).not.toContain(issued.code);
+
+      const blockedReply = JSON.parse(
+        toolText(
+          await client.callTool({
+            name: "feishu_send_reply",
+            arguments: { relay_capability: followEnvelope.relay_capability, text: issued.code },
+          })
+        )
+      );
+      expect(blockedReply).toMatchObject({ ok: false, error: "owner_code_blocked" });
+      const mixedReply = JSON.parse(
+        toolText(
+          await client.callTool({
+            name: "feishu_send_reply",
+            arguments: { relay_capability: followEnvelope.relay_capability, text: `先回答你 ${issued.code}` },
+          })
+        )
+      );
+      expect(mixedReply).toMatchObject({ ok: true, owner_code_removed: true });
+      const leaked = seen.filter((hit) => hit.url?.includes("/reply") && hit.body.includes(issued.code));
+      expect(leaked).toEqual([]);
+      expect(seen.some((hit) => hit.url?.includes("/reply") && hit.body.includes("先回答你"))).toBe(true);
 
       const beforeWrong = grokPosts.length;
       const wrong = await inbound({
@@ -177,7 +222,9 @@ describe("binding owner inside workerd", () => {
 
       const hello = await inbound({ messageId: "om_ownerworkerhello01", chatType: "p2p", text: "你好" });
       expect(hello.status).toBe(200);
-      expect(JSON.parse(grokPosts.at(-1) ?? "{}")).toMatchObject({ from_owner: true });
+      const helloEnvelope = JSON.parse(grokPosts.at(-1) ?? "{}") as { from_owner: boolean; owner_bind?: unknown };
+      expect(helloEnvelope).toMatchObject({ from_owner: true });
+      expect(helloEnvelope.owner_bind).toBeUndefined();
 
       const other = await inbound({
         messageId: "om_ownerworkerhello02",

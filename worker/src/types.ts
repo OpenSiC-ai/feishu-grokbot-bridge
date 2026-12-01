@@ -46,6 +46,18 @@ export type RelayContext = {
   reactionError?: string;
 };
 
+/**
+ * Binding request carried on a Feishu wake when nobody owns the binding yet.
+ * `code` is omitted once this open challenge has already been shown.
+ */
+export type OwnerBindDispatch = {
+  show_code: boolean;
+  already_notified: boolean;
+  expires_in_sec: number;
+  instruction: string;
+  code?: string;
+};
+
 export type GrokWebhookDispatchBody = {
   relay_capability: string;
   correlation_id: string;
@@ -65,6 +77,13 @@ export type GrokWebhookDispatchBody = {
    * False when nobody is bound yet, or the sender is someone else. Chat still proceeds.
    */
   from_owner: boolean;
+  /**
+   * Present only when this binding has no owner yet.
+   * `code` is included on the one wake that should show it to the Grok Bot user.
+   * Later wakes for the same open code set `already_notified` and omit `code`.
+   * Never copy `code` into a Feishu message. The relay also strips it on the way out.
+   */
+  owner_bind?: OwnerBindDispatch;
   feishu: {
     app_id: string;
     chat_id: string;

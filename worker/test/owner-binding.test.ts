@@ -6,7 +6,13 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import type { BindingConfig, RelayConfig } from "../src/config";
 import { handleOwnerCodeCall } from "../src/mcp/create-mcp-server";
-import { OWNER_CODE_MAX_ATTEMPTS, OWNER_CODE_TTL_MS, OWNER_BOUND_TEXT } from "../src/relay/owner-code";
+import {
+  containsOpenOwnerCode,
+  OWNER_CODE_MAX_ATTEMPTS,
+  OWNER_CODE_TTL_MS,
+  OWNER_BOUND_TEXT,
+  redactOpenOwnerCode,
+} from "../src/relay/owner-code";
 import { RelayOrchestrator } from "../src/relay/orchestrator";
 import { D1RelayStore } from "../src/store/d1-store";
 import { MemoryRelayStore } from "../src/store/memory-store";
@@ -220,11 +226,18 @@ describe("binding owner", () => {
       message({ messageId: "om_ownercode0000013", text: wrong })
     );
     expect(unrelated.action).toBe("dispatched");
+    const prompted = JSON.parse(grokBodies(calls).at(-1) ?? "{}") as {
+      owner_bind?: { show_code?: boolean; code?: string };
+      message: { text: string };
+    };
+    expect(prompted.message.text).toBe(wrong);
+    expect(prompted.owner_bind?.show_code).toBe(true);
+    expect(prompted.owner_bind?.code).toMatch(/^[0-9]{6}$/);
+    expect(prompted.owner_bind?.code).not.toBe(issued.code);
 
     const next = await orch.issueOwnerCode({ bindingId: PILOT, replaceOwner: false });
-    if (!next.ok || !("code" in next)) throw new Error("expected a new code");
-    expect(next.still_valid).toBe(false);
-    expect(next.code).not.toBe(issued.code);
+    if (!next.ok || !("code" in next)) throw new Error("expected the code the inbound just issued");
+    expect(next).toMatchObject({ still_valid: true, code: prompted.owner_bind?.code });
     const bound = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownercode0000014", text: next.code }));
     expect(bound).toMatchObject({ action: "consumed", detail: "owner_bound" });
     expect(await store.getBindingOwner(PILOT)).toBe(OWNER);
@@ -435,12 +448,249 @@ describe("binding owner", () => {
     expect(JSON.parse(grokBodies(calls).at(-1) ?? "{}")).toMatchObject({ from_owner: true, binding_id: PILOT });
   });
 
+  it("shows the code once on an unbound Feishu wake, including a group, then stops", async () => {
+    const store = new MemoryRelayStore();
+    let now = 1_700_000_000_000;
+    const { calls, fetchImpl } = recorder();
+    const orch = new RelayOrchestrator({
+      config: config([binding({ bindingId: PILOT, feishuAppId: PILOT_APP })]),
+      store,
+      fetchImpl,
+      now: () => now,
+    });
+
+    const first = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownerprompt000001", text: "还没绑定，先说话" }));
+    expect(first.action).toBe("dispatched");
+    const opened = JSON.parse(grokBodies(calls).at(-1) ?? "{}") as {
+      from_owner: boolean;
+      owner_bind: { show_code: boolean; already_notified: boolean; code?: string; instruction: string };
+      message: { text: string };
+    };
+    expect(opened.from_owner).toBe(false);
+    expect(opened.message.text).toBe("还没绑定，先说话");
+    expect(opened.owner_bind.show_code).toBe(true);
+    expect(opened.owner_bind.already_notified).toBe(false);
+    expect(opened.owner_bind.code).toMatch(/^[0-9]{6}$/);
+    expect(opened.owner_bind.instruction).not.toMatch(/[0-9]{6}/);
+    const code = opened.owner_bind.code ?? "";
+    expect(calls.filter((call) => call.url !== WEBHOOK).every((call) => !call.body.includes(code))).toBe(true);
+
+    const again = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownerprompt000002", text: "第二句仍要派发" }));
+    expect(again.action).toBe("dispatched");
+    const quiet = JSON.parse(grokBodies(calls).at(-1) ?? "{}") as {
+      from_owner: boolean;
+      owner_bind: { show_code: boolean; already_notified: boolean; code?: string };
+      message: { text: string };
+    };
+    expect(quiet.from_owner).toBe(false);
+    expect(quiet.message.text).toBe("第二句仍要派发");
+    expect(quiet.owner_bind).toMatchObject({ show_code: false, already_notified: true });
+    expect(quiet.owner_bind.code).toBeUndefined();
+    expect(JSON.stringify(quiet.owner_bind)).not.toContain(code);
+    expect((await store.getOwnerChallenge(PILOT))?.code).toBe(code);
+
+    const grouped = await orch.handleFeishuMessage(PILOT_APP, {
+      ...message({ messageId: "om_ownerprompt000003", text: code }),
+      chatKind: "group",
+      chatId: "oc_ownerpromptgrp01",
+      mentionedBot: true,
+    });
+    expect(grouped.action).toBe("dispatched");
+    expect(await store.getBindingOwner(PILOT)).toBeUndefined();
+    const groupBody = JSON.parse(grokBodies(calls).at(-1) ?? "{}") as {
+      owner_bind: { already_notified: boolean; code?: string };
+      message: { text: string };
+    };
+    expect(groupBody.message.text).toBe(code);
+    expect(groupBody.owner_bind.already_notified).toBe(true);
+    expect(groupBody.owner_bind.code).toBeUndefined();
+
+    const native = await orch.issueOwnerCode({ bindingId: PILOT, replaceOwner: false });
+    expect(native).toMatchObject({ ok: true, still_valid: true, code });
+
+    now += OWNER_CODE_TTL_MS;
+    const renewed = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownerprompt000004", text: "过期后再说一句" }));
+    expect(renewed.action).toBe("dispatched");
+    const next = JSON.parse(grokBodies(calls).at(-1) ?? "{}") as { owner_bind: { show_code: boolean; code?: string } };
+    expect(next.owner_bind.show_code).toBe(true);
+    expect(next.owner_bind.code).toMatch(/^[0-9]{6}$/);
+    expect(next.owner_bind.code).not.toBe(code);
+
+    const bound = await orch.handleFeishuMessage(
+      PILOT_APP,
+      message({ messageId: "om_ownerprompt000005", text: next.owner_bind.code ?? "" })
+    );
+    expect(bound).toMatchObject({ action: "consumed", detail: "owner_bound" });
+    const owned = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownerprompt000006", text: "绑定之后照常说" }));
+    expect(owned.action).toBe("dispatched");
+    const after = JSON.parse(grokBodies(calls).at(-1) ?? "{}") as { from_owner: boolean; owner_bind?: { code?: string } };
+    expect(after.from_owner).toBe(true);
+    expect(after.owner_bind).toBeUndefined();
+    expect(JSON.stringify(after)).not.toContain(next.owner_bind.code);
+  });
+
+  it("does not count a failed or suppressed dispatch as the one reminder", async () => {
+    const store = new MemoryRelayStore();
+    const now = 1_700_000_000_000;
+    const calls: Array<{ url: string; body: string }> = [];
+    let failWebhook = true;
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, body: String(init?.body ?? "") });
+      if (url === WEBHOOK && failWebhook) {
+        failWebhook = false;
+        return new Response("no", { status: 500 });
+      }
+      return new Response("ok", { status: 200 });
+    });
+    const orch = new RelayOrchestrator({
+      config: config([binding({ bindingId: PILOT, feishuAppId: PILOT_APP })]),
+      store,
+      fetchImpl,
+      now: () => now,
+    });
+    const failed = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownerprompt000011", text: "第一次没送到" }));
+    expect(failed.action).toBe("failed");
+    const retry = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownerprompt000012", text: "再送一次" }));
+    expect(retry.action).toBe("dispatched");
+    const bodies = grokBodies(calls).map((body) => JSON.parse(body) as { owner_bind: { show_code: boolean; code?: string } });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]?.owner_bind.show_code).toBe(true);
+    expect(bodies[1]?.owner_bind).toMatchObject({ show_code: true, code: bodies[0]?.owner_bind.code });
+
+    const quietStore = new MemoryRelayStore();
+    const quiet = new RelayOrchestrator({
+      config: config([binding({ bindingId: PILOT, feishuAppId: PILOT_APP })], { grokDispatchLive: false }),
+      store: quietStore,
+      fetchImpl: async () => new Response("ok", { status: 200 }),
+      now: () => now,
+    });
+    expect((await quiet.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownerprompt000013", text: "出站关着" }))).action).toBe(
+      "dispatched"
+    );
+    const liveCalls: string[] = [];
+    const live = new RelayOrchestrator({
+      config: config([binding({ bindingId: PILOT, feishuAppId: PILOT_APP })]),
+      store: quietStore,
+      fetchImpl: async (_input: RequestInfo | URL, init?: RequestInit) => {
+        liveCalls.push(String(init?.body ?? ""));
+        return new Response("ok", { status: 200 });
+      },
+      now: () => now,
+    });
+    await live.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownerprompt000014", text: "打开后再说" }));
+    const shown = JSON.parse(liveCalls.at(-1) ?? "{}") as { owner_bind: { show_code: boolean; code?: string } };
+    expect(shown.owner_bind.show_code).toBe(true);
+    expect(shown.owner_bind.code).toBe((await quietStore.getOwnerChallenge(PILOT))?.code);
+  });
+
+  it("strips the open code from Feishu reply and direct send, and blocks a code-only body", async () => {
+    const store = new MemoryRelayStore();
+    const now = 1_700_000_000_000;
+    const calls: Array<{ url: string; body: string }> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = String(init?.body ?? "");
+      calls.push({ url, body });
+      if (url.includes("tenant_access_token")) {
+        return new Response(JSON.stringify({ code: 0, tenant_access_token: "t-fixture", expire: 7200 }), { status: 200 });
+      }
+      if (url.includes("/reactions")) {
+        return new Response(JSON.stringify({ code: 0, data: { reaction_id: "react_owner0001" } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ code: 0, data: { message_id: "om_createdfixture01", chat_id: "oc_directchat000001" } }), {
+        status: 200,
+      });
+    });
+    const orch = new RelayOrchestrator({
+      config: config(
+        [
+          binding({
+            bindingId: PILOT,
+            feishuAppId: PILOT_APP,
+            directAllowlist: [{ alias: "另一位", kind: "p2p", receiveIdType: "open_id", receiveId: "ou_directfixture0001" }],
+          }),
+        ],
+        { feishuEgressLive: true }
+      ),
+      store,
+      fetchImpl,
+      now: () => now,
+    });
+    const inbound = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownerprompt000021", text: "先聊聊" }));
+    const envelope = JSON.parse(grokBodies(calls).at(-1) ?? "{}") as { owner_bind: { code: string } };
+    const code = envelope.owner_bind.code;
+    expect(inbound.relayCapability).toBeTruthy();
+
+    const blocked = await orch.completeFeishuReply({ capabilityToken: inbound.relayCapability ?? "", text: code });
+    expect(blocked).toEqual({ ok: false, error: "owner_code_blocked" });
+    expect(calls.filter((call) => call.url.includes("/reply")).every((call) => !call.body.includes(code))).toBe(true);
+
+    const spaced = `${code.slice(0, 3)} ${code.slice(3)}`;
+    const fullwidth = code.replace(/\d/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0x30 + 0xff10));
+    const reply = await orch.completeFeishuReply({
+      capabilityToken: inbound.relayCapability ?? "",
+      text: `**先回答** 验证码 ${spaced} 以及 ${fullwidth}`,
+      format: "markdown",
+    });
+    expect(reply).toMatchObject({ ok: true, owner_code_removed: true });
+    const replyBodies = calls.filter((call) => call.url.includes("/reply")).map((call) => call.body);
+    expect(replyBodies.length).toBeGreaterThan(0);
+    for (const body of replyBodies) {
+      const content = (JSON.parse(body) as { content: string }).content;
+      expect(content).not.toContain(code);
+      expect(content).not.toContain(spaced);
+      expect(content).not.toContain(fullwidth);
+      expect(containsOpenOwnerCode(content, code)).toBe(false);
+    }
+    expect(replyBodies.some((body) => body.includes("先回答"))).toBe(true);
+    const turns = await store.getTurns(PILOT, "oc_ownerchat000001", OWNER, undefined);
+    expect(turns.some((turn) => turn.startsWith("assistant:") && containsOpenOwnerCode(turn, code))).toBe(false);
+
+    const direct = await orch.completeFeishuDirect({
+      bindingId: PILOT,
+      text: `另发一句 ${code}`,
+      idempotencyKey: "owner-direct-1",
+      target: "另一位",
+    });
+    expect(direct).toMatchObject({ ok: true, owner_code_removed: true });
+    const directBodies = calls.filter((call) => call.url.includes("/messages?") && !call.url.includes("/reply"));
+    expect(directBodies.length).toBeGreaterThan(0);
+    for (const call of directBodies) {
+      const content = (JSON.parse(call.body) as { content: string }).content;
+      expect(content).toContain("另发一句");
+      expect(containsOpenOwnerCode(content, code)).toBe(false);
+    }
+    const onlyCode = await orch.completeFeishuDirect({
+      bindingId: PILOT,
+      text: ` ${code} `,
+      idempotencyKey: "owner-direct-2",
+      target: "另一位",
+    });
+    expect(onlyCode).toEqual({ ok: false, error: "owner_code_blocked" });
+  });
+
+  it("redacts a code that reappears when overlapping digits are removed", () => {
+    const code = "123456";
+    const redacted = redactOpenOwnerCode(`前${code.slice(0, 3)}${code}后`, code);
+    expect(redacted.removed).toBe(true);
+    expect(containsOpenOwnerCode(redacted.text, code)).toBe(false);
+    expect(redacted.text.startsWith("前")).toBe(true);
+    expect(redacted.text.endsWith("后")).toBe(true);
+    const rejoined = redactOpenOwnerCode(`${code.slice(0, 3)}${code}${code.slice(3)}`, code);
+    expect(containsOpenOwnerCode(rejoined.text, code)).toBe(false);
+    expect(rejoined.text).toBe("");
+  });
+
   it("documents the owner tool without a sample code", () => {
     const tool = readFileSync(new URL("../src/mcp/create-mcp-server.ts", import.meta.url), "utf8");
     expect(tool).toContain("feishu_owner_code");
     expect(tool).toContain("replace_owner");
     expect(tool).toContain("still_valid");
     expect(tool).toContain("不要把验证码发到飞书");
+    expect(tool).toContain("owner_bind");
+    expect(tool).toContain("already_notified");
+    expect(tool).toContain("feishu_send_direct");
     expect(tool).toContain("resolveDirectSendCaller");
     const replyAt = tool.indexOf('server.registerTool(\n    "feishu_send_reply"');
     const skipAt = tool.indexOf('server.registerTool(\n    "feishu_skip_reply"');
@@ -455,6 +705,8 @@ describe("binding owner", () => {
       expect(doc).not.toContain("认主人");
     }
     expect(stage).toContain("feishu_owner_code");
+    expect(stage).toContain("owner_bind");
+    expect(stage).toContain("already_notified");
     expect(contract).toContain("0010_binding_owner.sql");
     expect(contract).toContain("0011_binding_owner_challenge.sql");
     expect(contract).toContain("一次一条");

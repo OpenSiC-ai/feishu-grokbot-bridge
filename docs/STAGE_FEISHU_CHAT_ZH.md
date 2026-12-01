@@ -49,7 +49,10 @@ Webhook 把 POST 正文和这条例程的 Instruction 交给拥有该例程的 B
 - message.earlier_summary 只有在更早轮次放不进预算时才出现。那是被去掉轮次的短摘录，不是全文，也不是你的原生聊天记录。
 - 回答这一轮时用 message.text、replied_to（若有）、earlier_summary 和 prior_turns。不要把别的飞书会话编进来，也不要声称你看到了原生历史。
 - relay_capability 是这一轮的回复凭证，就在 JSON 开头。
-- from_owner 为 true 表示这一句是这条绑定的所有者说的；false 表示还没有所有者，或说话的不是所有者。不要自己比较飞书 open_id。没有所有者时仍然回答。这一轮是飞书入站打醒的，不要调用 feishu_owner_code。
+- from_owner 为 true 表示这一句是这条绑定的所有者说的；false 表示还没有所有者，或说话的不是所有者。不要自己比较飞书 open_id。没有所有者时仍然回答，不要回「请先绑定」，也不要停住。
+- owner_bind 只有在还没有所有者时才会出现。show_code 为 true 时，code 是中转发的 6 位验证码：只写进给当前这位 Grok Bot 用户看的回复，请对方到本绑定对应飞书机器人的单聊只发送这 6 位数字。不要把 code 写进 feishu_send_reply、feishu_send_direct、富文本或卡片。这一轮仍要照常用 feishu_send_reply 回答 message.text，回复里不要带这组数字。不要调用 feishu_owner_code。
+- owner_bind.already_notified 为 true 时，验证码已经告诉过用户且仍有效，信封里没有 code。不要再展示验证码，不要再要一组，不要调用 feishu_owner_code。继续回答这一句。
+- 这一轮是飞书入站打醒的。没有 owner_bind.show_code 时，不要调用 feishu_owner_code。
 
 你必须自己调用 MCP 工具 feishu_send_reply：
 - relay_capability：原样使用 JSON 里的 relay_capability
@@ -157,11 +160,15 @@ MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会
 
 ## 绑定所有者
 
-每条绑定（一个飞书应用机器人对一个 Grok Bot）只有一个所有者。所有者是该飞书应用下的 `open_id`，来自单聊消息事件，不用 `user_id`，也不申请新的通讯录权限。没有所有者时对话照常进行，只是派发信封里 `from_owner` 为 false。本版不做群响应过滤、设置页、对话里改设置、用户账户或飞书登录 OAuth。`group_response` 仍只预留。
+每条绑定（一个飞书应用机器人对一个 Grok Bot）只有一个所有者。所有者是该飞书应用下的 `open_id`，来自单聊消息事件，不用 `user_id`，也不申请新的通讯录权限。所有者是 Grok Bot 的使用者，不是飞书里第一个开口的人。没有所有者时对话照常进行，派发信封里 `from_owner` 为 false。中转不在飞书侧自动回「请先绑定」，也不因未绑定而吞掉或推迟普通对话。本版不做群响应过滤、设置页、对话里改设置、用户账户或飞书登录 OAuth。`group_response` 仍只预留。
 
-发码只在 Grok Bot 里进行，不从飞书发起。工具是 `feishu_owner_code`。自动调用的条件是：绑定已经建好、还没有所有者，并且这一轮是该 Bot 在 Grok Bot 里和用户说话，不是飞书入站打醒的那一轮（那一轮带有 `relay_capability`）。Bot 必须原样显示工具返回的 `code`，不能自己编 6 位数字。话术要说清：请到飞书里找到本绑定对应的机器人，打开单聊，只发送这 6 位数字。不要把验证码发到飞书，也不要发到群里。
+未绑定的飞书入站（任何人，单聊或群）会让中转生成或复用一组验证码，并在派发给对应 Grok Bot 的信封顶层写上 `owner_bind`。`show_code` 为 true 时带 `code`，Bot 只把这组数字写给当前这位 Grok Bot 用户，请对方到本绑定对应飞书机器人的单聊只发送这 6 位数字。同一组未过期的码不刷新。这一组已经写进过一次成功派发的信封之后，后续入站只带 `already_notified: true`，不再带 `code`，也不再催绑。过期或这组码已作废后，下一条未绑定入站可以再发一组并再提醒一次。派发失败或出站被关掉、信封没有真正交到例程时，这次不算已经提醒。群消息可以触发这次提醒，但不能在群里完成绑定。
 
-码由中转生成并校验，10 分钟内有效，用过作废。同一轮里如果上一组码还在有效期内，工具返回 `still_valid` 和同一组 `code`，不要再刷新。过期且仍未绑定，下一次 Grok Bot 对话再取一组。已经有所有者时，自动调用不会发码；用户必须在 Grok Bot 里明确说要更换，Bot 才把 `replace_owner` 设为 true。
+Grok Bot 原生对话（不是飞书入站打醒的那一轮）仍用 `feishu_owner_code`。自动调用的条件仍是：绑定已经建好、还没有所有者，并且这一轮是该 Bot 在 Grok Bot 里和用户说话。Bot 必须原样显示工具返回的 `code`，不能自己编 6 位数字。话术要说清：请到飞书里找到本绑定对应的机器人，打开单聊，只发送这 6 位数字。不要把验证码发到飞书，也不要发到群里。飞书入站打醒的那一轮不要调用这个工具，改看信封里的 `owner_bind`。
+
+码由中转生成并校验，10 分钟内有效，用过作废。同一轮里如果上一组码还在有效期内，工具返回 `still_valid` 和同一组 `code`，不要再刷新。已经有所有者时，自动调用不会发码；用户必须在 Grok Bot 里明确说要更换，Bot 才把 `replace_owner` 设为 true。飞书侧不能发起更换。
+
+验证码不能出现在任何飞书消息里。工具说明只是补充。中转在飞书出站（回复、主动发送、富文本）上硬性检查当前开放的验证码：正文里的这组数字会被去掉；去掉后还剩的内容照常发送；若去掉后没有可读内容，或仍去不干净，则整条不发。固定的绑定短句本身不含验证码。
 
 认人与 `feishu_send_direct` 相同。共用连接器「OpenSiC Workers pilot」的请求头只是入门。请求体 `mcp_bearer` 填该绑定自己的 MCP Bearer，不要加 `Bearer` 前缀。填了但无效则失败关闭，错误码 `invalid_mcp_bearer`，不退回请求头身份，也不回显钥匙。蒋思橙仍用 `RELAY_MCP_HTTP_BEARER`，不要把她迁进设置表。
 
@@ -169,4 +176,4 @@ MCP 工具 `feishu_send_direct` 与现有 `feishu_send_reply` 并存。已知会
 
 之后每条飞书入站由中转比较发送人 `open_id` 和已存的所有者，在派发 JSON 顶层带上 `from_owner`。Bot 直接读这个布尔值，不要自己对飞书 ID。
 
-所有者按 `binding_id` 记在 D1 表 `binding_owner`（`worker/migrations/0010_binding_owner.sql`），不写进 `binding_settings`，所以走 `PILOT_*` 的绑定也能记下。验证码在 `binding_owner_challenge`（`worker/migrations/0011_binding_owner_challenge.sql`）。这两张表这次没有应用到生产。切流时用 D1 HTTP query API 一次一条语句执行建表语句，不要 `wrangler d1 migrations apply --remote`。不新增 Worker Secret 或 binding。
+所有者按 `binding_id` 记在 D1 表 `binding_owner`（`worker/migrations/0010_binding_owner.sql`），不写进 `binding_settings`，所以走 `PILOT_*` 的绑定也能记下。验证码在 `binding_owner_challenge`（`worker/migrations/0011_binding_owner_challenge.sql`）。这两张表这次没有应用到生产。切流时用 D1 HTTP query API 一次一条语句执行建表语句，不要 `wrangler d1 migrations apply --remote`。不新增 Worker Secret 或 binding。这次不新增表，也不改这两张表的列。

@@ -1,4 +1,4 @@
-import type { ChatKind, GrokWebhookDispatchBody } from "../types";
+import type { ChatKind, GrokWebhookDispatchBody, OwnerBindDispatch } from "../types";
 
 /**
  * Recent turns stay verbatim. Older turns are not sent in full.
@@ -78,6 +78,7 @@ export function buildGrokDispatchBody(args: {
   groupRecent?: GrokWebhookDispatchBody["message"]["group_recent"];
   repliedTo?: GrokWebhookDispatchBody["message"]["replied_to"];
   groupHistoryError?: GrokWebhookDispatchBody["message"]["group_history_error"];
+  ownerBind?: OwnerBindDispatch;
 }): GrokWebhookDispatchBody {
   const history = boundDispatchHistory(args.priorTurns);
   const message: GrokWebhookDispatchBody["message"] = { text: args.text };
@@ -95,6 +96,7 @@ export function buildGrokDispatchBody(args: {
     binding_id: args.bindingId,
     grok_bot_id: args.grokBotId,
     from_owner: args.fromOwner,
+    ...(args.ownerBind ? { owner_bind: args.ownerBind } : {}),
     feishu: {
       app_id: args.feishuAppId,
       chat_id: args.chatId,
