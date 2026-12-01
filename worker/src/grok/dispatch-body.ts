@@ -1,4 +1,4 @@
-import type { ChatKind, GrokWebhookDispatchBody, OwnerBindDispatch } from "../types";
+import type { ChatKind, FromWhom, GrokWebhookDispatchBody, OwnerBindDispatch } from "../types";
 
 /**
  * Recent turns stay verbatim. Older turns are not sent in full.
@@ -60,12 +60,19 @@ function summarizeDropped(dropped: string[]): string {
   return summary.slice(0, PRIOR_SUMMARY_MAX_CHARS);
 }
 
+function fromWhomPayload(value: { openId: string; name?: string; isOwner: boolean }): FromWhom {
+  if (value.name) {
+    return { open_id: value.openId, name: value.name, is_owner: value.isOwner };
+  }
+  return { open_id: value.openId, is_owner: value.isOwner };
+}
+
 export function buildGrokDispatchBody(args: {
   capabilityToken: string;
   correlationId: string;
   bindingId: string;
   grokBotId?: string;
-  fromOwner: boolean;
+  fromWhom: { openId: string; name?: string; isOwner: boolean };
   feishuAppId: string;
   chatId: string;
   chatKind: ChatKind;
@@ -95,7 +102,7 @@ export function buildGrokDispatchBody(args: {
     skip_if_no_reply: SKIP_IF_NO_REPLY,
     binding_id: args.bindingId,
     grok_bot_id: args.grokBotId,
-    from_owner: args.fromOwner,
+    from_whom: fromWhomPayload(args.fromWhom),
     ...(args.ownerBind ? { owner_bind: args.ownerBind } : {}),
     feishu: {
       app_id: args.feishuAppId,

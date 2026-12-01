@@ -134,14 +134,14 @@ Operator steps are in `docs/BINDING_SECRETS_ZH.md`. Placeholders such as `exampl
 - Turning on live Feishu send (`RELAY_FEISHU_EGRESS_LIVE` stays false until a separate acceptance window)
 - Multi-tenant / production SLA
 - Cross-Bot MCP identity isolation (MCP bearer still does not prove which Grok Bot called; reply routing stays on `relay_capability`)
-- Owner privilege checks (a missing owner is not a chat gate) and a group-response filter (`all` vs mention-or-reply). Binding an owner and the dispatch field `from_owner` are in this version; see below
+- Owner privilege checks (a missing owner is not a chat gate) and a group-response filter (`all` vs mention-or-reply). Binding an owner and the dispatch object `from_whom` are in this version; see below
 - Settings UI, registration UI, Feishu login OAuth, or a user-account layer
 
 ## 绑定所有者
 
 每条绑定一个所有者，记在 D1 表 `binding_owner`，主键是 `binding_id`。`owner_open_id` 来自飞书单聊消息事件里的 `open_id`，不是 `user_id`。走环境变量的 `PILOT_*` 绑定没有 `binding_settings` 行，也能在这张表记下所有者。不要把蒋思橙迁进设置表，也不要在这次重写连接密钥。验证码在 `binding_owner_challenge`，由中转生成和校验，不写进仓库。这次不新增表，也不改这两张表的列。同一组码是否已经随飞书信封提醒过，记在既有的 `inbound_dedup` 里，键是绑定和这组码的创建时间，不是数字本身。
 
-派发 JSON 在顶层带 `from_owner`。中转比较发送人与已存的所有者。没有所有者，或发送人不是所有者时，这个字段是 false，入站仍照常派发。未绑定的飞书入站（单聊或群，任何发送人）还会带 `owner_bind`。第一次成功派发带 `show_code: true` 和 `code`，供 Grok Bot 只展示给自己的使用者。同一组未过期的码不刷新；之后的入站是 `already_notified: true`，不再带 `code`。过期后下一条入站可以再发一组并再提醒一次。已有所有者后不再带 `owner_bind`。不在飞书侧自动回「请先绑定」。
+派发 JSON 在顶层带 `from_whom`：`open_id` 是该飞书应用下的发送人，`name` 有则是显示名，`is_owner` 由中转比较发送人与已存的所有者后写入。没有所有者，或发送人不是所有者时，`is_owner` 是 false，入站仍照常派发。`is_owner` 为 true 时，把对方当作这个 Grok Bot 使用者在飞书里的分身；为 false 时按显示名当作另一个人，没有名字时也不要当作使用者。回答只用这个人自己的 `prior_turns` / `earlier_summary`。保持 Bot 已有的身份、项目职责和记忆。不要声称看到了 Grok Bot 原生私聊全文，也不要把那份私聊原文当成对同事可说的内容。回飞书时不要把 open_id 念出来。Bot 不要自己比对飞书 open_id。显示名优先用事件里已有的姓名，否则按 `open_id` 单次读取通讯录；失败就省略 `name`，不走按姓名的全员扫描，不新增权限，也不把通讯录写进 D1。未绑定的飞书入站（单聊或群，任何发送人）还会带 `owner_bind`。第一次成功派发带 `show_code: true` 和 `code`，供 Grok Bot 只展示给自己的使用者。同一组未过期的码不刷新；之后的入站是 `already_notified: true`，不再带 `code`。过期后下一条入站可以再发一组并再提醒一次。已有所有者后不再带 `owner_bind`。不在飞书侧自动回「请先绑定」。
 
 `feishu_owner_code` 仍保留，但不再在未绑定的 Grok Bot 原生对话里自动取码。正常对话不经过飞书中转，Bot 不要自己去查是否已绑定。仅当用户在这次 Grok Bot 对话里明确要求查询是否已绑定所有者，或明确要求发起或完成绑定流程时，才调用。中转不会在没有飞书入站、用户也未明确要求时把验证码塞进原生轮次。请求体 `mcp_bearer` 与 `feishu_send_direct` 一样；无效则失败关闭，不退回请求头。`still_valid` 不刷新，向用户重复同一组码。`replace_owner` 只在 Grok Bot 里明确提出更换时才传 true，不从飞书发起。飞书入站打醒的那一轮不要调用这个工具，改看 `owner_bind`。单聊里只含这 6 位数字的入站由中转消化，不派发。群里发码不绑定，但可以触发上面的信封提醒。飞书出站若正文含当前开放验证码，中转会去掉这组数字再发剩余内容；去不掉或去掉后没有可读内容则不发。
 

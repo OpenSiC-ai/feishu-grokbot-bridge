@@ -47,7 +47,7 @@ function toolText(result: { content?: Array<{ type: string; text?: string }> }):
 }
 
 describe("binding owner inside workerd", () => {
-  it("issues a code, binds it from p2p only, and sets from_owner", async () => {
+  it("issues a code, binds it from p2p only, and sets from_whom.is_owner", async () => {
     const seen: Hit[] = [];
     const grokPosts: string[] = [];
     const feishu = await listen(async (req, res) => {
@@ -154,12 +154,14 @@ describe("binding owner inside workerd", () => {
       expect(grouped.status).toBe(200);
       expect(grokPosts.length).toBe(beforeGroup + 1);
       const groupEnvelope = JSON.parse(grokPosts.at(-1) ?? "{}") as {
-        from_owner: boolean;
+        from_owner?: boolean;
+        from_whom: { open_id: string; name?: string; is_owner: boolean };
         relay_capability: string;
         owner_bind?: { show_code?: boolean; already_notified?: boolean; code?: string };
         message?: { text?: string };
       };
-      expect(groupEnvelope).toMatchObject({ from_owner: false });
+      expect(groupEnvelope.from_owner).toBeUndefined();
+      expect(groupEnvelope.from_whom).toEqual({ open_id: FEISHU_FIXTURE.userOpenId, is_owner: false });
       expect(groupEnvelope.message?.text).toBe(issued.code);
       expect(groupEnvelope.owner_bind).toMatchObject({ show_code: true, already_notified: false, code: issued.code });
 
@@ -222,8 +224,13 @@ describe("binding owner inside workerd", () => {
 
       const hello = await inbound({ messageId: "om_ownerworkerhello01", chatType: "p2p", text: "你好" });
       expect(hello.status).toBe(200);
-      const helloEnvelope = JSON.parse(grokPosts.at(-1) ?? "{}") as { from_owner: boolean; owner_bind?: unknown };
-      expect(helloEnvelope).toMatchObject({ from_owner: true });
+      const helloEnvelope = JSON.parse(grokPosts.at(-1) ?? "{}") as {
+        from_owner?: boolean;
+        from_whom: { open_id: string; is_owner: boolean };
+        owner_bind?: unknown;
+      };
+      expect(helloEnvelope.from_owner).toBeUndefined();
+      expect(helloEnvelope.from_whom).toEqual({ open_id: FEISHU_FIXTURE.userOpenId, is_owner: true });
       expect(helloEnvelope.owner_bind).toBeUndefined();
 
       const other = await inbound({
@@ -233,7 +240,10 @@ describe("binding owner inside workerd", () => {
         senderOpenId: FEISHU_FIXTURE.otherOpenId,
       });
       expect(other.status).toBe(200);
-      expect(JSON.parse(grokPosts.at(-1) ?? "{}")).toMatchObject({ from_owner: false });
+      expect(JSON.parse(grokPosts.at(-1) ?? "{}")).toMatchObject({
+        from_whom: { open_id: FEISHU_FIXTURE.otherOpenId, is_owner: false },
+      });
+      expect(JSON.parse(grokPosts.at(-1) ?? "{}")).not.toHaveProperty("from_owner");
 
       const quiet = JSON.parse(toolText(await client.callTool({ name: "feishu_owner_code", arguments: { mcp_bearer: SHARED } })));
       expect(quiet).toEqual({ ok: true, owner_bound: true, code_issued: false });
@@ -263,9 +273,14 @@ describe("binding owner inside workerd", () => {
         text: "换好了",
         senderOpenId: FEISHU_FIXTURE.otherOpenId,
       });
-      expect(JSON.parse(grokPosts.at(-1) ?? "{}")).toMatchObject({ from_owner: true });
+      expect(JSON.parse(grokPosts.at(-1) ?? "{}")).toMatchObject({
+        from_whom: { open_id: FEISHU_FIXTURE.otherOpenId, is_owner: true },
+      });
       await inbound({ messageId: "om_ownerworkerhello04", chatType: "p2p", text: "原来的人" });
-      expect(JSON.parse(grokPosts.at(-1) ?? "{}")).toMatchObject({ from_owner: false });
+      expect(JSON.parse(grokPosts.at(-1) ?? "{}")).toMatchObject({
+        from_whom: { open_id: FEISHU_FIXTURE.userOpenId, is_owner: false },
+      });
+      expect(JSON.parse(grokPosts.at(-1) ?? "{}")).not.toHaveProperty("from_owner");
       expect(seen.every((hit) => !hit.body.includes(rotated.code) && !hit.body.includes(SHARED) && !hit.body.includes(BAD_BEARER))).toBe(
         true
       );

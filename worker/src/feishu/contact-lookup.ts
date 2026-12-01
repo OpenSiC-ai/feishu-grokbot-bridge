@@ -5,6 +5,14 @@ import { normalizeTargetName, OPEN_ID_RE, type ResolvedDirectTarget } from "../r
 export const CONTACT_LOOKUP_MAX_DEPARTMENTS = 200;
 export const CONTACT_LOOKUP_MAX_USERS = 2_000;
 export const CONTACT_LOOKUP_MAX_CALLS = 250;
+/**
+ * One display-name read by open_id. These budgets belong to lookupContactUserByName.
+ * A single user GET must not walk departments or count against them.
+ */
+export const CONTACT_DISPLAY_NAME_TOKEN_TIMEOUT_MS = 1_500;
+export const CONTACT_DISPLAY_NAME_REQUEST_TIMEOUT_MS = 1_500;
+
+const RAW_ID_RE = /^(ou_|oc_|om_|on_|cli_|ud_)[A-Za-z0-9_-]{3,}$/i;
 
 const APP_ID_RE = /^cli_[A-Za-z0-9]{4,64}$/;
 const SCOPE_PAGE_SIZE = 100;
@@ -36,6 +44,80 @@ export function isFeishuContactLookupUrl(url: string): boolean {
     url.includes("/open-apis/contact/v3/users") ||
     /\/open-apis\/contact\/v3\/departments\//.test(url)
   );
+}
+
+/**
+ * A display name safe to put on from_whom.name.
+ * Drops blank strings, raw Feishu ids, and a prefix or ellipsis truncation of this open_id.
+ */
+export function usableSpeakerName(value: string | undefined, openId: string): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.normalize("NFC").trim().replace(/\s+/g, " ");
+  if (!trimmed) return undefined;
+  if (RAW_ID_RE.test(trimmed) || trimmed === openId || (openId && trimmed.includes(openId))) return undefined;
+  const stem = trimmed.replace(/[.\u2026…*]+$/u, "");
+  if ((stem.length >= 4 && openId.startsWith(stem)) || (trimmed.length >= 4 && openId.startsWith(trimmed))) {
+    return undefined;
+  }
+  return trimmed.length > 64 ? trimmed.slice(0, 64) : trimmed;
+}
+
+/**
+ * Read one contact display name by open_id.
+ * Does not list scopes, departments, or the rest of the directory, and does not use
+ * CONTACT_LOOKUP_MAX_CALLS / USERS / DEPARTMENTS. Any miss, permission gap, or transport
+ * failure returns no name. Callers still dispatch.
+ */
+export async function lookupContactDisplayNameByOpenId(
+  binding: BindingConfig,
+  openId: string,
+  deps: ContactLookupDeps = {}
+): Promise<{ name?: string }> {
+  try {
+    if (!OPEN_ID_RE.test(openId)) return {};
+    const origin = feishuOrigin(binding.feishuDomain);
+    const secret = binding.feishuAppSecret?.trim() ?? "";
+    if (!origin || !APP_ID_RE.test(binding.feishuAppId) || secret.length < 8) return {};
+
+    const fetchImpl = deps.fetchImpl ?? fetch;
+    const token = await fetchTenantToken(
+      fetchImpl,
+      origin,
+      binding.feishuAppId,
+      secret,
+      deps.tokenTimeoutMs ?? CONTACT_DISPLAY_NAME_TOKEN_TIMEOUT_MS
+    );
+    if (!token.ok) return {};
+
+    const query = new URLSearchParams({ user_id_type: "open_id" });
+    const response = await fetchWithTimeout(
+      fetchImpl,
+      `${origin}/open-apis/contact/v3/users/${encodeURIComponent(openId)}?${query.toString()}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token.token}`,
+          "Content-Type": "application/json; charset=utf-8",
+        },
+      },
+      deps.requestTimeoutMs ?? CONTACT_DISPLAY_NAME_REQUEST_TIMEOUT_MS
+    );
+    if (response.status === 401 || response.status === 403 || response.status === 429) return {};
+    let payload: { code?: unknown; data?: unknown };
+    try {
+      payload = (await response.json()) as { code?: unknown; data?: unknown };
+    } catch {
+      return {};
+    }
+    if (isContactPermissionCode(payload.code) || payload.code !== 0) return {};
+    const data = (payload.data ?? {}) as { user?: unknown };
+    const user = readContactUser(data.user ?? payload.data);
+    if (!user || user.openId !== openId) return {};
+    const name = usableSpeakerName(user.name, openId) ?? usableSpeakerName(user.enName, openId);
+    return name ? { name } : {};
+  } catch {
+    return {};
+  }
 }
 
 export async function lookupContactUserByName(

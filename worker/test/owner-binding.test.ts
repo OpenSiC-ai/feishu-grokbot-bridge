@@ -166,8 +166,13 @@ describe("binding owner", () => {
     });
     expect(grouped.action).toBe("dispatched");
     expect(await store.getBindingOwner(PILOT)).toBeUndefined();
-    const groupBody = JSON.parse(grokBodies(calls).at(-1) ?? "{}") as { from_owner: boolean; message: { text: string } };
-    expect(groupBody.from_owner).toBe(false);
+    const groupBody = JSON.parse(grokBodies(calls).at(-1) ?? "{}") as {
+      from_owner?: boolean;
+      from_whom: { is_owner: boolean };
+      message: { text: string };
+    };
+    expect(groupBody.from_owner).toBeUndefined();
+    expect(groupBody.from_whom.is_owner).toBe(false);
     expect(groupBody.message.text).toBe(first.code);
 
     const spaced = await orch.handleFeishuMessage(
@@ -305,14 +310,17 @@ describe("binding owner", () => {
     );
     expect(fromNext.action).toBe("dispatched");
     expect(fromPrev.action).toBe("dispatched");
-    const bodies = grokBodies(calls).map((body) => JSON.parse(body) as { from_owner: boolean; feishu: { sender_open_id: string } });
-    expect(bodies.map((body) => [body.feishu.sender_open_id, body.from_owner])).toEqual([
+    const bodies = grokBodies(calls).map(
+      (body) => JSON.parse(body) as { from_owner?: boolean; from_whom: { is_owner: boolean }; feishu: { sender_open_id: string } }
+    );
+    expect(bodies.every((body) => body.from_owner === undefined)).toBe(true);
+    expect(bodies.map((body) => [body.feishu.sender_open_id, body.from_whom.is_owner])).toEqual([
       [OTHER_USER, true],
       [OWNER, false],
     ]);
   });
 
-  it("marks from_owner on later inbound and does not gate an unbound chat", async () => {
+  it("marks from_whom.is_owner on later inbound and does not gate an unbound chat", async () => {
     const store = new MemoryRelayStore();
     const { calls, fetchImpl } = recorder();
     const orch = new RelayOrchestrator({
@@ -323,14 +331,18 @@ describe("binding owner", () => {
     });
     const open = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownercode0000041", text: "还没绑定" }));
     expect(open.action).toBe("dispatched");
-    expect(JSON.parse(grokBodies(calls)[0] ?? "{}")).toMatchObject({ from_owner: false });
+    expect(JSON.parse(grokBodies(calls)[0] ?? "{}")).toMatchObject({ from_whom: { open_id: OWNER, is_owner: false } });
+    expect(JSON.parse(grokBodies(calls)[0] ?? "{}")).not.toHaveProperty("from_owner");
 
     const issued = await orch.issueOwnerCode({ bindingId: PILOT, replaceOwner: false });
     if (!issued.ok || !("code" in issued)) throw new Error("expected a code");
     await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownercode0000042", text: issued.code }));
     const owned = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownercode0000043", text: "是我" }));
     expect(owned.action).toBe("dispatched");
-    expect(JSON.parse(grokBodies(calls).at(-1) ?? "{}")).toMatchObject({ from_owner: true });
+    expect(JSON.parse(grokBodies(calls).at(-1) ?? "{}")).toMatchObject({
+      from_whom: { open_id: OWNER, is_owner: true },
+    });
+    expect(JSON.parse(grokBodies(calls).at(-1) ?? "{}")).not.toHaveProperty("from_owner");
   });
 
   it("keeps a code on its own binding and fail-closes a bad mcp_bearer", async () => {
@@ -445,7 +457,11 @@ describe("binding owner", () => {
     expect(settings.c).toBe(0);
     const owned = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownercode0000073", text: "试点也认" }));
     expect(owned.action).toBe("dispatched");
-    expect(JSON.parse(grokBodies(calls).at(-1) ?? "{}")).toMatchObject({ from_owner: true, binding_id: PILOT });
+    expect(JSON.parse(grokBodies(calls).at(-1) ?? "{}")).toMatchObject({
+      from_whom: { open_id: OWNER, is_owner: true },
+      binding_id: PILOT,
+    });
+    expect(JSON.parse(grokBodies(calls).at(-1) ?? "{}")).not.toHaveProperty("from_owner");
   });
 
   it("shows the code once on an unbound Feishu wake, including a group, then stops", async () => {
@@ -462,11 +478,13 @@ describe("binding owner", () => {
     const first = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownerprompt000001", text: "还没绑定，先说话" }));
     expect(first.action).toBe("dispatched");
     const opened = JSON.parse(grokBodies(calls).at(-1) ?? "{}") as {
-      from_owner: boolean;
+      from_owner?: boolean;
+      from_whom: { is_owner: boolean };
       owner_bind: { show_code: boolean; already_notified: boolean; code?: string; instruction: string };
       message: { text: string };
     };
-    expect(opened.from_owner).toBe(false);
+    expect(opened.from_owner).toBeUndefined();
+    expect(opened.from_whom.is_owner).toBe(false);
     expect(opened.message.text).toBe("还没绑定，先说话");
     expect(opened.owner_bind.show_code).toBe(true);
     expect(opened.owner_bind.already_notified).toBe(false);
@@ -478,11 +496,13 @@ describe("binding owner", () => {
     const again = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownerprompt000002", text: "第二句仍要派发" }));
     expect(again.action).toBe("dispatched");
     const quiet = JSON.parse(grokBodies(calls).at(-1) ?? "{}") as {
-      from_owner: boolean;
+      from_owner?: boolean;
+      from_whom: { is_owner: boolean };
       owner_bind: { show_code: boolean; already_notified: boolean; code?: string };
       message: { text: string };
     };
-    expect(quiet.from_owner).toBe(false);
+    expect(quiet.from_owner).toBeUndefined();
+    expect(quiet.from_whom.is_owner).toBe(false);
     expect(quiet.message.text).toBe("第二句仍要派发");
     expect(quiet.owner_bind).toMatchObject({ show_code: false, already_notified: true });
     expect(quiet.owner_bind.code).toBeUndefined();
@@ -523,8 +543,13 @@ describe("binding owner", () => {
     expect(bound).toMatchObject({ action: "consumed", detail: "owner_bound" });
     const owned = await orch.handleFeishuMessage(PILOT_APP, message({ messageId: "om_ownerprompt000006", text: "绑定之后照常说" }));
     expect(owned.action).toBe("dispatched");
-    const after = JSON.parse(grokBodies(calls).at(-1) ?? "{}") as { from_owner: boolean; owner_bind?: { code?: string } };
-    expect(after.from_owner).toBe(true);
+    const after = JSON.parse(grokBodies(calls).at(-1) ?? "{}") as {
+      from_owner?: boolean;
+      from_whom: { is_owner: boolean };
+      owner_bind?: { code?: string };
+    };
+    expect(after.from_owner).toBeUndefined();
+    expect(after.from_whom.is_owner).toBe(true);
     expect(after.owner_bind).toBeUndefined();
     expect(JSON.stringify(after)).not.toContain(next.owner_bind.code);
   });
@@ -708,7 +733,10 @@ describe("binding owner", () => {
     const workerReadme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
     for (const doc of [stage, contract, connector, connectorReadme, install]) {
       expect(doc).toContain("绑定所有者");
-      expect(doc).toContain("from_owner");
+      expect(doc).toContain("from_whom");
+      expect(doc).toContain("is_owner");
+      expect(doc).toContain("分身");
+      expect(doc).not.toContain("from_owner");
       expect(doc).toContain("明确要求查询是否已绑定所有者");
       expect(doc).not.toContain("认主人");
       expect(doc).not.toContain("自动调用的条件");
@@ -728,5 +756,10 @@ describe("binding owner", () => {
     expect(contract).toContain("does not inject a code into a native turn");
     expect(workerReadme).toContain("explicitly asks whether an owner is bound");
     expect(workerReadme).toContain("does not inject a code into a native turn");
+    expect(workerReadme).toContain("from_whom");
+    expect(workerReadme).not.toContain("from_owner");
+    expect(stage).toContain("不要自己比对飞书 open_id");
+    expect(stage).toContain("原生私聊");
+    expect(stage).toContain("不要把 open_id 念出来");
   });
 });
