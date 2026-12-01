@@ -10,6 +10,20 @@ import { sendFeishuComposedDirect } from "../feishu/direct-send";
 import { sendFeishuComposedReply, sendFeishuTextReply } from "../feishu/reply";
 import { buildGrokDispatchBody } from "../grok/dispatch-body";
 import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
+import {
+  decideOwnerCode,
+  isOwnerCodeText,
+  OWNER_BOUND_TEXT,
+  OWNER_CODE_CLOSED_TEXT,
+  OWNER_CODE_EXPIRED_TEXT,
+  OWNER_CODE_LOCKED_TEXT,
+  OWNER_CODE_MAX_ATTEMPTS,
+  OWNER_CODE_NEW_INSTRUCTION,
+  OWNER_CODE_STILL_VALID_INSTRUCTION,
+  OWNER_CODE_TTL_MS,
+  OWNER_CODE_WRONG_TEXT,
+  randomOwnerCode,
+} from "./owner-code";
 import { feishuEgressLive, grokDispatchLive, wantsFeishuEgress } from "../lib/egress";
 import { safeJsonForLog } from "../lib/redact";
 import {
@@ -21,7 +35,7 @@ import {
   outboundDedupKey,
 } from "../lib/id";
 import { STATUS_NOTICE_BATCH, TIMEOUT_NOTICE_TEXT, WAKE_NOTICE_TEXT } from "./status-notice";
-import type { RelayStore, StatusNoticeKind } from "../store/relay-store";
+import { OwnerStoreError, type RelayStore, type StatusNoticeKind } from "../store/relay-store";
 import {
   CHAT_ID_RE,
   DIRECT_SEND_HOURLY_LIMIT,
@@ -60,7 +74,7 @@ export class RelayOrchestrator {
     feishuAppId: string,
     parsed: ParsedFeishuMessage
   ): Promise<{
-    action: "dispatched" | "duplicate" | "skipped" | "failed";
+    action: "dispatched" | "duplicate" | "skipped" | "failed" | "consumed";
     detail?: string;
     relayCapability?: string;
     correlationId?: string;
@@ -68,6 +82,11 @@ export class RelayOrchestrator {
     const binding = this.bindingForApp(feishuAppId);
     if (!binding) return { action: "skipped", detail: "unknown_feishu_app" };
     if (!parsed.text) return { action: "skipped", detail: "empty_text" };
+
+    if (parsed.chatKind === "p2p" && isOwnerCodeText(parsed.text)) {
+      const consumed = await this.consumeOwnerCodeMessage(binding, parsed);
+      if (consumed) return consumed;
+    }
 
     const now = this.nowMs();
     const inKey = inboundDedupKey(feishuAppId, parsed.messageId);
@@ -159,11 +178,13 @@ export class RelayOrchestrator {
       }
     }
 
+    const ownerOpenId = await this.deps.store.getBindingOwner(binding.bindingId);
     const body = buildGrokDispatchBody({
       capabilityToken,
       correlationId,
       bindingId: binding.bindingId,
       grokBotId: binding.grokBotId,
+      fromOwner: Boolean(ownerOpenId) && ownerOpenId === parsed.senderOpenId,
       feishuAppId,
       chatId: parsed.chatId,
       chatKind: parsed.chatKind,
@@ -208,6 +229,173 @@ export class RelayOrchestrator {
       relayCapability: capabilityToken,
       correlationId,
     };
+  }
+
+  /**
+   * Issue or repeat this binding's owner code.
+   * Auto issue only when no owner is stored. replaceOwner is the explicit change path.
+   * A still-open code is returned as-is so one Grok turn cannot rotate it.
+   */
+  async issueOwnerCode(args: { bindingId: string; replaceOwner: boolean }): Promise<
+    | {
+        ok: true;
+        owner_bound: true;
+        code_issued: false;
+      }
+    | {
+        ok: true;
+        code: string;
+        still_valid: boolean;
+        expires_in_sec: number;
+        owner_bound: boolean;
+        instruction: string;
+      }
+    | { ok: false; error: "binding_not_found" | "owner_store_unavailable" }
+  > {
+    const binding = this.deps.config.bindings.find((item) => item.bindingId === args.bindingId);
+    if (!binding) return { ok: false, error: "binding_not_found" };
+    try {
+      const owner = await this.deps.store.getBindingOwner(args.bindingId);
+      if (owner && !args.replaceOwner) return { ok: true, owner_bound: true, code_issued: false };
+      const now = this.nowMs();
+      const existing = await this.deps.store.getOwnerChallenge(args.bindingId);
+      if (existing && existing.state === "open" && existing.expiresAtMs > now) {
+        return {
+          ok: true,
+          code: existing.code,
+          still_valid: true,
+          expires_in_sec: Math.max(1, Math.ceil((existing.expiresAtMs - now) / 1000)),
+          owner_bound: Boolean(owner),
+          instruction: OWNER_CODE_STILL_VALID_INSTRUCTION,
+        };
+      }
+      const code = randomOwnerCode();
+      await this.deps.store.putOwnerChallenge({
+        bindingId: args.bindingId,
+        code,
+        expiresAtMs: now + OWNER_CODE_TTL_MS,
+        attempts: 0,
+        createdAtMs: now,
+        state: "open",
+      });
+      return {
+        ok: true,
+        code,
+        still_valid: false,
+        expires_in_sec: OWNER_CODE_TTL_MS / 1000,
+        owner_bound: Boolean(owner),
+        instruction: OWNER_CODE_NEW_INSTRUCTION,
+      };
+    } catch (error) {
+      if (error instanceof OwnerStoreError) return { ok: false, error: "owner_store_unavailable" };
+      throw error;
+    }
+  }
+
+  /**
+   * p2p six-digit traffic that matches an in-flight code. Group messages are not passed here.
+   * Returns undefined when the text should continue as a normal inbound.
+   * A handled message is not dispatched and does not wake the bot.
+   */
+  private async consumeOwnerCodeMessage(
+    binding: BindingConfig,
+    parsed: ParsedFeishuMessage
+  ): Promise<{ action: "consumed" | "duplicate"; detail?: string } | undefined> {
+    let challenge;
+    try {
+      challenge = await this.deps.store.getOwnerChallenge(binding.bindingId);
+    } catch (error) {
+      if (error instanceof OwnerStoreError) return undefined;
+      throw error;
+    }
+    const decision = decideOwnerCode(challenge, parsed.text, this.nowMs());
+    if (!decision.handled) return undefined;
+
+    const now = this.nowMs();
+    const inKey = inboundDedupKey(binding.feishuAppId, parsed.messageId);
+    if (!(await this.deps.store.markInboundOnce(inKey, this.deps.config.dedupTtlMs, now))) {
+      return { action: "duplicate" };
+    }
+
+    try {
+      if (decision.kind === "match") {
+        if (!OPEN_ID_RE.test(parsed.senderOpenId)) {
+          await this.deps.store.consumeOwnerChallenge(binding.bindingId, decision.code, now);
+          await this.replyOwnerNotice(binding, parsed, OWNER_CODE_CLOSED_TEXT);
+          return { action: "consumed", detail: "owner_code_rejected" };
+        }
+        const consumed = await this.deps.store.consumeOwnerChallenge(binding.bindingId, decision.code, now);
+        if (!consumed) {
+          await this.replyOwnerNotice(binding, parsed, OWNER_CODE_CLOSED_TEXT);
+          return { action: "consumed", detail: "owner_code_rejected" };
+        }
+        await this.deps.store.setBindingOwner(binding.bindingId, parsed.senderOpenId, now);
+        await this.replyOwnerNotice(binding, parsed, OWNER_BOUND_TEXT);
+        return { action: "consumed", detail: "owner_bound" };
+      }
+      if (decision.kind === "wrong") {
+        const failure = await this.deps.store.recordOwnerCodeFailure(
+          binding.bindingId,
+          now,
+          OWNER_CODE_MAX_ATTEMPTS
+        );
+        await this.replyOwnerNotice(
+          binding,
+          parsed,
+          failure === "locked" ? OWNER_CODE_LOCKED_TEXT : OWNER_CODE_WRONG_TEXT
+        );
+        return { action: "consumed", detail: failure === "locked" ? "owner_code_locked" : "owner_code_rejected" };
+      }
+      if (decision.kind === "expired") {
+        await this.replyOwnerNotice(binding, parsed, OWNER_CODE_EXPIRED_TEXT);
+        return { action: "consumed", detail: "owner_code_expired" };
+      }
+      await this.replyOwnerNotice(binding, parsed, OWNER_CODE_LOCKED_TEXT);
+      return { action: "consumed", detail: "owner_code_locked" };
+    } catch (error) {
+      if (error instanceof OwnerStoreError) {
+        await this.replyOwnerNotice(binding, parsed, OWNER_CODE_CLOSED_TEXT);
+        return { action: "consumed", detail: "owner_store_unavailable" };
+      }
+      throw error;
+    }
+  }
+
+  /** Confirm in the same p2p thread. The text never includes the code. */
+  private async replyOwnerNotice(binding: BindingConfig, parsed: ParsedFeishuMessage, text: string): Promise<void> {
+    const now = this.nowMs();
+    const ctx: RelayContext = {
+      capabilityToken: "owner-notice",
+      bindingId: binding.bindingId,
+      feishuAppId: binding.feishuAppId,
+      grokBotId: binding.grokBotId,
+      chatId: parsed.chatId,
+      chatKind: "p2p",
+      messageId: parsed.messageId,
+      senderOpenId: parsed.senderOpenId,
+      userText: "",
+      createdAtMs: now,
+      expiresAtMs: now,
+      mentionedBot: false,
+      replyCompleted: false,
+    };
+    try {
+      await sendFeishuTextReply(binding, ctx, text, {
+        egressLive: feishuEgressLive(this.deps.config, now),
+        fetchImpl: this.deps.fetchImpl,
+        nowMs: () => this.nowMs(),
+        uuidMaterial: `owner:${binding.bindingId}:${parsed.messageId}:${text}`,
+      });
+    } catch (error) {
+      console.log(
+        safeJsonForLog({
+          msg: "owner_code",
+          binding_id: binding.bindingId,
+          action: "reply_failed",
+          detail: error instanceof Error ? error.name : "reply_failed",
+        })
+      );
+    }
   }
 
   async completeFeishuReply(args: {

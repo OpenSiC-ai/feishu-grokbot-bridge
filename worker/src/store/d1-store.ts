@@ -3,7 +3,9 @@ import type { KnownDirectTarget, OpenInboundConversation } from "../relay/direct
 import { NOTICE_CLAIM_MS, SILENCE_NOTICE_MS } from "../relay/status-notice";
 import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
 import {
+  OwnerStoreError,
   shouldKeepExpiredForNotice,
+  type BindingOwnerChallenge,
   type DirectOutboundClaim,
   type DirectOutboundRecord,
   type OutboundClaim,
@@ -571,4 +573,134 @@ export class D1RelayStore implements RelayStore {
       .bind(bindingId, receiveKey, atMs)
       .run();
   }
+
+  async getBindingOwner(bindingId: string): Promise<string | undefined> {
+    try {
+      const row = await this.db
+        .prepare(`SELECT owner_open_id FROM binding_owner WHERE binding_id = ?`)
+        .bind(bindingId)
+        .first<{ owner_open_id?: string }>();
+      const openId = row?.owner_open_id;
+      return typeof openId === "string" && openId ? openId : undefined;
+    } catch (error) {
+      if (missingOwnerTable(error)) return undefined;
+      throw error;
+    }
+  }
+
+  async setBindingOwner(bindingId: string, ownerOpenId: string, nowMs: number): Promise<void> {
+    try {
+      await this.db
+        .prepare(
+          `INSERT INTO binding_owner (binding_id, owner_open_id, bound_at_ms, updated_at_ms)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(binding_id) DO UPDATE SET
+             owner_open_id = excluded.owner_open_id,
+             updated_at_ms = excluded.updated_at_ms`
+        )
+        .bind(bindingId, ownerOpenId, nowMs, nowMs)
+        .run();
+    } catch (error) {
+      if (missingOwnerTable(error)) throw new OwnerStoreError();
+      throw error;
+    }
+  }
+
+  async getOwnerChallenge(bindingId: string): Promise<BindingOwnerChallenge | undefined> {
+    try {
+      const row = await this.db
+        .prepare(
+          `SELECT binding_id, code, expires_at_ms, attempts, created_at_ms, state
+           FROM binding_owner_challenge WHERE binding_id = ?`
+        )
+        .bind(bindingId)
+        .first<Record<string, unknown>>();
+      if (!row) return undefined;
+      const state = row.state === "consumed" || row.state === "locked" || row.state === "open" ? row.state : undefined;
+      if (!state || typeof row.code !== "string") return undefined;
+      return {
+        bindingId: String(row.binding_id),
+        code: row.code,
+        expiresAtMs: Number(row.expires_at_ms),
+        attempts: Number(row.attempts),
+        createdAtMs: Number(row.created_at_ms),
+        state,
+      };
+    } catch (error) {
+      if (missingOwnerTable(error)) return undefined;
+      throw error;
+    }
+  }
+
+  async putOwnerChallenge(challenge: BindingOwnerChallenge): Promise<void> {
+    try {
+      await this.db
+        .prepare(
+          `INSERT OR REPLACE INTO binding_owner_challenge (
+            binding_id, code, expires_at_ms, attempts, created_at_ms, state
+          ) VALUES (?,?,?,?,?,?)`
+        )
+        .bind(
+          challenge.bindingId,
+          challenge.code,
+          challenge.expiresAtMs,
+          challenge.attempts,
+          challenge.createdAtMs,
+          challenge.state
+        )
+        .run();
+    } catch (error) {
+      if (missingOwnerTable(error)) throw new OwnerStoreError();
+      throw error;
+    }
+  }
+
+  async consumeOwnerChallenge(bindingId: string, code: string, nowMs: number): Promise<boolean> {
+    try {
+      const res = await this.db
+        .prepare(
+          `UPDATE binding_owner_challenge
+           SET state = 'consumed'
+           WHERE binding_id = ? AND state = 'open' AND code = ? AND expires_at_ms > ?`
+        )
+        .bind(bindingId, code, nowMs)
+        .run();
+      return (res.meta.changes ?? 0) === 1;
+    } catch (error) {
+      if (missingOwnerTable(error)) throw new OwnerStoreError();
+      throw error;
+    }
+  }
+
+  async recordOwnerCodeFailure(
+    bindingId: string,
+    nowMs: number,
+    maxAttempts: number
+  ): Promise<"wrong" | "locked" | "closed"> {
+    try {
+      const res = await this.db
+        .prepare(
+          `UPDATE binding_owner_challenge
+           SET attempts = attempts + 1,
+               state = CASE WHEN attempts + 1 >= ? THEN 'locked' ELSE 'open' END
+           WHERE binding_id = ? AND state = 'open' AND expires_at_ms > ?`
+        )
+        .bind(maxAttempts, bindingId, nowMs)
+        .run();
+      if ((res.meta.changes ?? 0) !== 1) return "closed";
+      const row = await this.db
+        .prepare(`SELECT state FROM binding_owner_challenge WHERE binding_id = ?`)
+        .bind(bindingId)
+        .first<{ state?: string }>();
+      return row?.state === "locked" ? "locked" : "wrong";
+    } catch (error) {
+      if (missingOwnerTable(error)) throw new OwnerStoreError();
+      throw error;
+    }
+  }
+}
+
+function missingOwnerTable(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.toLowerCase().includes("no such table");
 }

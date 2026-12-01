@@ -59,6 +59,12 @@ export type GrokWebhookDispatchBody = {
   skip_if_no_reply: string;
   binding_id: string;
   grok_bot_id?: string;
+  /**
+   * True when this binding already has an owner and the sender open_id is that owner.
+   * The relay compares them. The bot does not match Feishu ids itself.
+   * False when nobody is bound yet, or the sender is someone else. Chat still proceeds.
+   */
+  from_owner: boolean;
   feishu: {
     app_id: string;
     chat_id: string;

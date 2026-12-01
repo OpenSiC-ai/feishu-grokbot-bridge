@@ -421,6 +421,7 @@ describe("group @ dispatch context", () => {
         messageId: CURRENT,
         senderOpenId: SENDER,
         mentionedBot: true,
+        fromOwner: false,
         text: "@bot 看一下前面",
         priorTurns: ["user:上一轮"],
         groupRecent: [{ speaker: "同事乙", text: "先说一声" }],

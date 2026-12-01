@@ -11,6 +11,7 @@ export default defineConfig({
       "test/feishu-egress.unstable-dev.test.ts",
       "test/feishu-multibinding.unstable-dev.test.ts",
       "test/feishu-direct-bearer.unstable-dev.test.ts",
+      "test/owner-binding.unstable-dev.test.ts",
     ],
     sequence: { concurrent: false, shuffle: false },
     environment: "node",

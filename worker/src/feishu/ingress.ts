@@ -223,6 +223,9 @@ export async function handleFeishuEventsRequest(args: FeishuIngressArgs): Promis
   );
 
   if (result.action === "duplicate") return jsonResponse({ ok: true, action: "duplicate" });
+  if (result.action === "consumed") {
+    return jsonResponse({ ok: true, action: "consumed", detail: result.detail ?? "consumed" });
+  }
   if (result.action === "skipped") {
     return jsonResponse({ ok: true, action: "skipped", detail: result.detail ?? "skipped" });
   }
