@@ -2,7 +2,7 @@
   "schema": "opensic.feishu_connector/v1",
   "role": "end_user_pairing_template",
   "replace_before_use": true,
-  "note": "未替换模板。不要写入 Secret 值，也不要改回任何已有试点的 binding 或 Bot id。校验器对这份文件必须失败。一个中继可以收多条这样的配对；终端用户不另建 Worker 或 D1。",
+  "note": "未替换模板。不要写入 Secret 值，也不要改回任何已有试点的 binding 或 Bot id。校验器对这份文件必须失败。安装步骤在 docs/install，不在这个文件里。",
   "bindings": [
     {
       "binding_id": "replace-binding-one",

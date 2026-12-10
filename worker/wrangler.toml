@@ -1,4 +1,5 @@
-# Ops (Wu SiChun): replace database_id after `wrangler d1 create feishu-grokbot-relay-pilot`.
+# Existing pilot template. Do not upload these [vars] for a new install.
+# New installs follow docs/install/01-cloudflare.md and do not use wrangler deploy.
 # No deploy from agent runs — config template only.
 
 name = "feishu-grokbot-relay-pilot"

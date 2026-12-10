@@ -1,0 +1,75 @@
+# 配置飞书机器人
+
+这份同时给人读，也给 Grok Bot 读。Bot 可以用浏览器按下面的步骤点。人也可以自己点。没有单独的安装代码。
+
+官方事件方式是把请求地址填到开发者后台，每个应用只有一个请求地址：[将事件发送至开发者服务器](https://open.feishu.cn/document/event-subscription-guide/event-subscriptions/event-subscription-configure-/choose-a-subscription-mode/send-notifications-to-developers-server)。
+
+## 交接
+
+开始前要有中转的公网源站，以及一个 `binding_id`（规则见 [01-cloudflare.md](01-cloudflare.md) 的「登记一条绑定」）。事件地址是：
+
+```text
+https://<源站主机>/feishu/<binding_id>/events
+```
+
+这一份要交出去的值：
+
+| 值 | 哪里看到 | 交给 |
+| --- | --- | --- |
+| App ID，`cli_` 开头 | 凭证与基础信息 | D1 列 `feishu_app_id` |
+| App Secret | 同上，只在页面上查看 | D1 列 `app_secret` |
+| Encrypt Key | 事件与回调的加密策略 | D1 列 `encrypt_key` |
+| Verification Token | 同上 | D1 列 `verification_token` |
+| 机器人 open_id，`ou_` 开头 | 首次发布之后调用下面的接口 | D1 列 `bot_open_id` |
+
+域名用 `https://open.feishu.cn`。国际版 Lark 用 `https://open.larksuite.com`，下面的开放平台主机一起换成 `open.larksuite.com`。不要用别的域名。
+
+密钥不要写进仓库、截图或群聊。Bot 回复用户时只说这些值已经准备好、将写入哪一列，不要重复值本身。
+
+保存请求地址之前，必须先做完 Cloudflare 说明里的「登记一条绑定」，并且 `GET /healthz` 里这条 `binding_id` 已经是 `configured_unverified`、`blockers` 为空。在那之前，加密策略可以先生成，请求地址留空。
+
+## 权限
+
+在权限管理里开通下面 11 项，然后随版本发布。不要再开通更宽的 `im:message`。
+
+| 权限 | 用途 |
+| --- | --- |
+| `contact:contact.base:readonly` | 按姓名找人时读取通讯录范围 |
+| `contact:user.base:readonly` | 读取用户姓名 |
+| `im:chat:readonly` | 按群名查找这个机器人已经加入的群 |
+| `im:message.group_at_msg:readonly` | 接收群里 @ 机器人的消息 |
+| `im:message.group_msg` | 读取群里的用户消息，供 @ 本机器人之后带上近期上下文。飞书也会因此推送群消息事件；没有 @ 到本机器人的事件，中转应答后丢弃，不叫醒例程 |
+| `im:message.group_msg.include_bot:read` | 接收群里用户和其他机器人的消息，不含这个机器人自己发出的。同样不会让中转去回答没有 @ 到它的消息 |
+| `im:message.p2p_msg:readonly` | 接收发给机器人的单聊 |
+| `im:message.reactions:write_only` | 在用户那条消息上添加和去掉思考中表情 |
+| `im:message:readonly` | 读取被回复的那条消息 |
+| `im:message:send_as_bot` | 以机器人身份发消息 |
+| `im:resource` | 上传图片或文件并在回复里显示。飞书已不再接受旧权限 `im:resource:upload`，不要改开 `im:message` |
+
+仓库里更早的安装说明写过「不要加 `im:message.group_msg`」，图片权限写的是 `im:resource:upload`。那是早期最小集。这次按上面 11 项开通。仍然不要开通 `im:message`。页面上若只有更宽的 `im:message` 而找不到表里的某一项，停下来告诉用户缺的是哪一项，不要用 `im:message` 代替。
+
+群里没有 @ 这个机器人的消息，中转会应答飞书但不会叫醒例程。这份说明不包含「响应群里全部消息」的设置。
+
+## 步骤
+
+1. 打开 [飞书开放平台](https://open.feishu.cn/app)，创建企业自建应用。一个飞书应用只配一条绑定、一个既有 Grok Bot。
+2. 在「凭证与基础信息」记下 App ID。App Secret 只留在页面上，供稍后写入 D1 的 `app_secret`。不要截图。
+3. 在应用能力里打开机器人。
+4. 按上一节开通那 11 项权限。不要开通 `im:message`。
+5. 打开「事件与回调」，订阅方式选「将事件发送至开发者服务器」。不要选长连接，这份中转没有飞书长连接。
+6. 在加密策略里生成 Encrypt Key 和 Verification Token。先不要填请求地址，先不要保存 URL。
+7. 设置可用范围：选上需要和这个机器人说话的人。范围是空的，就没有人能把消息发给它。这是飞书应用自己的可用范围，不是另外做一个多用户设置界面。
+8. 创建版本并发布。企业自建应用通常要管理员通过。页面停在等待管理员时，停下来告诉用户，不要假装已经发布。
+9. 发布成功之后取机器人 open_id。用 App ID 和 App Secret 向 `POST https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal` 换 `tenant_access_token`，再 `GET https://open.feishu.cn/open-apis/bot/v3/info`，头是 `Authorization: Bearer <tenant_access_token>`。读取 `bot.open_id`。token 和 App Secret 不要写进日志。没有这次发布，就还没有可查询的机器人 open_id。接口失败就停，不要编一个 `ou_`。
+10. 把 App ID、App Secret、Encrypt Key、Verification Token、bot open_id 交给 Cloudflare 说明的「登记一条绑定」。例程的 webhook URL 和两个 Bearer 也要已经齐。登记完成，并且 `/healthz` 里这条绑定是 `configured_unverified`、`blockers` 为空之后，再继续。
+11. 把请求地址保存为 `https://<源站主机>/feishu/<binding_id>/events`。飞书会发送加密的网址校验。中转应在短时间内只返回 `{ "challenge": "<原值>" }`。后台显示保存成功，这一步才算通过。`live_feishu_verified` 不会因此变成 true。保存失败就停，不要打开真实收发。把健康检查里这条绑定的 `blockers` 告诉用户（那里只有缺哪一类配置的名字，没有密钥）。
+12. 订阅事件 `im.message.receive_v1`。不要为了「群里所有消息」再订一套别的事件。
+13. 权限或可用范围若在首次发布之后又改过，再发布一次版本。不发布，新权限不会在飞书侧生效。
+
+## 人怎样确认能用
+
+单聊：用可用范围内的账号给这个机器人发一条文本。群聊：把机器人拉进群，在群里 @ 它。中转的真实收发开关还关着时，飞书侧不会出现回复；那是预期，打开开关的步骤在 Cloudflare 说明的最后一节，要等用户明确说可以。
+
+## 页面和文档不一致时
+
+飞书后台的菜单名称会变。找不到「将事件发送至开发者服务器」、机器人能力或上面某项权限时，停在这一步，说明你看到的页面标题，不要点一个更宽的权限凑过去。写这份说明时没有在真实飞书租户里重新点完这些步骤。

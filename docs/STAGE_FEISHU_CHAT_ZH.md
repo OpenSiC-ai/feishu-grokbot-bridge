@@ -1,3 +1,5 @@
+> 这是试点阶段的行为记录，不是安装步骤。安装见 [docs/install](install/01-cloudflare.md)。文中若写不要开通 `im:message.group_msg`，或图片权限只写 `im:resource:upload`，那是早期最小集。当前权限清单是 [飞书机器人说明](install/03-feishu-bot.md) 的 11 项，仍然不要开通 `im:message`。
+
 # 阶段目标：飞书里和蒋思橙正常对话
 
 Aaron 在 2026-11-22 23:53 把当前阶段收成这一句：在飞书里跟机器人蒋思橙互动，要像在 Grok Bot 里跟蒋思橙对话。通用分发、第二个 Bot、插件发布都不是这一阶段的门槛。
