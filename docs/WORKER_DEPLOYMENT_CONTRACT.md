@@ -1,3 +1,5 @@
+> Pilot-era contract for an existing relay. New installs follow [docs/install/01-cloudflare.md](install/01-cloudflare.md). Do not apply this file to someone else's production worker.
+
 # Cloudflare Workers pilot — deployment contract (Wu SiChun)
 
 **Agent scope:** source + wrangler template only. **No** `wrangler deploy`, payments, or secret values in git.

@@ -1,3 +1,5 @@
+> 这是试点阶段的配对备忘，不是发给新用户的模板。不要抄里面的 id。安装见 [docs/install](install/01-cloudflare.md)。文中「不要加 `im:message.group_msg`」是早期最小集。当前权限清单是 [飞书机器人说明](install/03-feishu-bot.md) 的 11 项，仍然不要开通 `im:message`。
+
 # 飞书连接器配置模板
 
 本文件是试点备忘，不是发给新用户的配对模板。新用户用 `connector/example.connector.json`。那份文件是未替换占位，校验器会拒绝它，也会拒绝把下面的试点 binding 或 Bot id 抄进新配对。复制到别处时，尖括号里的说明换成实际值，密钥本身仍只进 Worker Secret。本文件不要求创建真实飞书应用，也不填真实的 Encrypt Key、Verification Token 或 App Secret。

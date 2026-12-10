@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Operator aid for an existing pilot cutover. A new install follows
+# docs/install/01-cloudflare.md and does not use init in place of that guide.
 # pilot-update inherits every binding name from GET /settings.
 # Optional plain text: RELAY_LIVE_UNTIL_MS and RELAY_BINDINGS_JSON only.
 # init is the first create, only while the script does not exist.

@@ -1,3 +1,5 @@
+> Pilot-era acceptance notes, not the install path. New installs start at [docs/install/01-cloudflare.md](install/01-cloudflare.md).
+
 # Minimal real pilot acceptance (Workers)
 
 **Preconditions:** Wu deployed worker; secrets set; defaults `RELAY_DRY_RUN=false`, `RELAY_GROK_DISPATCH_LIVE=true`, `RELAY_FEISHU_EGRESS_LIVE=false`, `ENABLE_PILOT_SYNTHETIC_INGRESS=true` (pilot window only).

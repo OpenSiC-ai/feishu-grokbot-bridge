@@ -1,3 +1,5 @@
+> 这是试点阶段的记录，不是新用户的安装步骤。安装见 [docs/install](install/01-cloudflare.md)。文中「不要加 `im:message.group_msg`」以及图片权限 `im:resource:upload` 是早期最小集。当前清单是 [飞书机器人说明](install/03-feishu-bot.md) 里的 11 项，仍然不要开通 `im:message`。
+
 # 飞书应用接入前清单
 
 读者：Aaron（建应用）、有 Cloudflare 权限的运维（写 Secret、部署）。产品说明给杨思澈。

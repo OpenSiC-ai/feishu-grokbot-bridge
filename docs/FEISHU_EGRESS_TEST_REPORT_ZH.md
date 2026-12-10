@@ -1,3 +1,5 @@
+> 试点阶段的测试记录，不是安装步骤。安装见 [docs/install](install/01-cloudflare.md)。文中的早期权限取舍以 [飞书机器人说明](install/03-feishu-bot.md) 的 11 项为准，仍然不要开通 `im:message`。
+
 # 飞书出站离线验收
 
 2026-11-22。没有部署，没有打开 `RELAY_FEISHU_EGRESS_LIVE`，没有读生产 Secret，没有调用飞书开放平台。

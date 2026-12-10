@@ -1,5 +1,7 @@
 # feishu-grokbot-relay-worker
 
+新安装不要从这份英文笔记起步。三份安装说明在 [docs/install](../docs/install/01-cloudflare.md)。下面是运行时约定。
+
 Cloudflare Workers pilot relay. MCP: **`createMcpHandler`** ([CF docs](https://developers.cloudflare.com/agents/model-context-protocol/apis/handler-api/)) with `@modelcontextprotocol/server@2.3.1` + `agents@0.34.0` (stateless, no Durable Object session).
 
 ## Local (no deploy)
