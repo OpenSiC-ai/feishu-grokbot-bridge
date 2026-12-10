@@ -56,3 +56,7 @@ npm test
 ```
 
 测试不连接线上 Cloudflare，也不使用真实密钥。
+
+## 许可证
+
+本仓库使用 [MIT 许可证](LICENSE)。
