@@ -6,10 +6,10 @@
 
 ## 交接
 
-开始前要有中转的公网源站，以及一个 `binding_id`（规则见 [01-cloudflare.md](01-cloudflare.md) 的「登记一条绑定」）。事件地址是：
+开始前要有中转的公网源站，以及一个 `binding_id`（规则见 [01-cloudflare.md](01-cloudflare.md) 的「登记一条绑定」）。源站主机是 Cloudflare 说明里绑上的自定义域名，飞书服务器要访问得到。不要使用 `*.workers.dev`；飞书打到 `workers.dev` 会超时，网址校验不会通过。事件地址是：
 
 ```text
-https://<源站主机>/feishu/<binding_id>/events
+https://<自定义主机名>/feishu/<binding_id>/events
 ```
 
 这一份要交出去的值：
@@ -62,7 +62,7 @@ https://<源站主机>/feishu/<binding_id>/events
 8. 创建版本并发布。企业自建应用通常要管理员通过。页面停在等待管理员时，停下来告诉用户，不要假装已经发布。
 9. 发布成功之后取机器人 open_id。用 App ID 和 App Secret 向 `POST https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal` 换 `tenant_access_token`，再 `GET https://open.feishu.cn/open-apis/bot/v3/info`，头是 `Authorization: Bearer <tenant_access_token>`。读取 `bot.open_id`。token 和 App Secret 不要写进日志。没有这次发布，就还没有可查询的机器人 open_id。接口失败就停，不要编一个 `ou_`。
 10. 把 App ID、App Secret、Encrypt Key、Verification Token、bot open_id 交给 Cloudflare 说明的「登记一条绑定」。例程的 webhook URL 和两个 Bearer 也要已经齐。登记完成，并且 `/healthz` 里这条绑定是 `configured_unverified`、`blockers` 为空之后，再继续。
-11. 把请求地址保存为 `https://<源站主机>/feishu/<binding_id>/events`。飞书会发送加密的网址校验。中转应在短时间内只返回 `{ "challenge": "<原值>" }`。后台显示保存成功，这一步才算通过。`live_feishu_verified` 不会因此变成 true。保存失败就停，不要打开真实收发。把健康检查里这条绑定的 `blockers` 告诉用户（那里只有缺哪一类配置的名字，没有密钥）。
+11. 把请求地址保存为 `https://<自定义主机名>/feishu/<binding_id>/events`。主机名必须是第 1 份说明绑上的自定义域名，不要填 `workers.dev`。飞书会发送加密的网址校验。中转应在短时间内只返回 `{ "challenge": "<原值>" }`。后台显示保存成功，这一步才算通过。`live_feishu_verified` 不会因此变成 true。保存失败就停，不要打开真实收发。把健康检查里这条绑定的 `blockers` 告诉用户（那里只有缺哪一类配置的名字，没有密钥）。
 12. 订阅事件 `im.message.receive_v1`。不要为了「群里所有消息」再订一套别的事件。
 13. 权限或可用范围若在首次发布之后又改过，再发布一次版本。不发布，新权限不会在飞书侧生效。
 

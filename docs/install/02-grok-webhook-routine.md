@@ -6,7 +6,7 @@
 
 ## 交接
 
-开始前要有 [01-cloudflare.md](01-cloudflare.md) 第一次创建得到的公网源站，形如 `https://<脚本名>.<子域>.workers.dev`。
+开始前要有 [01-cloudflare.md](01-cloudflare.md) 第一次创建得到的公网源站，形如 `https://<自定义主机名>`。这是绑到本次 Worker 的自定义域名。不要把 `*.workers.dev` 填进 Server URL，也不要把它交给飞书。
 
 这一份做完要交回去的值：
 

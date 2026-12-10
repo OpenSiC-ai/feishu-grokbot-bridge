@@ -8,7 +8,7 @@
 
 按这个顺序做。
 
-1. 做完本文的「第一次创建」。这时还没有飞书密钥，也没有例程地址。记下三个名字：Cloudflare 账号、Worker 脚本名、D1 的 database id，以及公网源站 `https://<脚本名>.<workers.dev 子域>`。
+1. 做完本文的「第一次创建」。这时还没有飞书密钥，也没有例程地址。记下 Cloudflare 账号、Worker 脚本名、D1 的 database id，以及公网源站 `https://<用户指定的自定义主机名>`。这个主机名必须是该 Cloudflare 账号里已经有的域名，飞书服务器要访问得到。`*.workers.dev` 不能当作这个源站，也不能填进飞书的事件请求地址。
 2. 按 [02-grok-webhook-routine.md](02-grok-webhook-routine.md) 建 webhook 例程并添加自定义 MCP 连接器。那一份交出：例程的 webhook URL、例程的 webhook Bearer、这条绑定自己的 MCP Bearer。
 3. 按 [03-feishu-bot.md](03-feishu-bot.md) 创建飞书应用，发布后取机器人 open_id。那一份交出：App ID、App Secret、Encrypt Key、Verification Token、bot open_id。事件请求地址先不要保存。
 4. 回到本文「登记一条绑定」，把上面的值写进 D1。健康检查里这条绑定变为 `configured_unverified` 之后，再回到飞书说明保存请求地址。
@@ -22,6 +22,7 @@
 - Bot 能读到本仓库，并且它的电脑上能运行 Node.js。在 `worker/` 里执行 `npm ci`。装不上就停，不要手写一份替代的 Worker。
 - 用户要有一个新的脚本名和一个新的 D1 库名。脚本名符合 `^[a-z0-9_][a-z0-9-_]*$`。库名符合 `^[a-zA-Z0-9][a-zA-Z0-9_-]*$`。用户没指定时，两个名字都用 `feishu-grokbot-relay`。查询之后若这个名字已经存在，停下来问，不要覆盖。
 - 不要使用 `worker/wrangler.toml` 里的 `name`，也不要把它的 `[vars]` 上传到新脚本。那份文件是一份已有部署的模板。
+- 用户的 Cloudflare 账号里要已经有一个状态为 `active` 的域名（zone），并且用户指定这个域名本身或它下面的一台主机名，作为飞书回调和后续说明里的公网源站。账号里没有这样的域名时，停下来告诉用户：需要一个已经接入这个 Cloudflare 账号、且飞书能访问的域名。不要改用 `workers.dev`，也不要替用户注册或购买域名。
 
 ## Bot 要调用的 Cloudflare 能力
 
@@ -37,9 +38,11 @@
 | 以后上传新版本 | POST | `/accounts/{account_id}/workers/scripts/{script_name}/versions?bindings_inherit=strict` |
 | 把版本切到流量 | POST | `/accounts/{account_id}/workers/scripts/{script_name}/deployments` |
 | 设置 Cron | PUT | `/accounts/{account_id}/workers/scripts/{script_name}/schedules` |
-| 查看 workers.dev 子域 | GET | `/accounts/{account_id}/workers/subdomain` |
-| 账号还没有子域时创建 | PUT | `/accounts/{account_id}/workers/subdomain` |
-| 让这个脚本使用 workers.dev | POST | `/accounts/{account_id}/workers/scripts/{script_name}/subdomain` |
+| 确认域名已在账号里 | GET | `/zones?account.id={account_id}&name={zone 名}&status=active` |
+| 把自定义主机名绑到这个脚本 | PUT | `/accounts/{account_id}/workers/domains` |
+| 查看这个主机名是否已经绑过 | GET | `/accounts/{account_id}/workers/domains?hostname={主机名}` |
+| 可选：查看 workers.dev 子域 | GET | `/accounts/{account_id}/workers/subdomain` |
+| 可选：让这个脚本使用 workers.dev | POST | `/accounts/{account_id}/workers/scripts/{script_name}/subdomain` |
 
 不要调用 `PATCH /accounts/{account_id}/workers/scripts/{script_name}/settings`。那个接口会碰到日志设置。不要 `wrangler deploy`，也不要 `wrangler d1 migrations apply --remote`。
 
@@ -130,24 +133,53 @@ npm run build
 
 这是超时未回复时的扫尾，没有常驻进程。响应成功且结果里有这一条 cron 才算完成。失败就停：脚本已经在，但五分钟后的那句提醒不会跑。不要改用 `wrangler deploy` 去补 cron。
 
-### 8. 打开 workers.dev
+### 8. 绑到自定义域名
 
-`GET /accounts/{account_id}/workers/subdomain`。
+飞书事件地址和交给另外两份说明的公网源站，都用这一步得到的 `https://<主机名>`。不要用 `*.workers.dev`。2026-11-21 的实测里，飞书把事件打到 `workers.dev` 会超时，不能当作飞书回调。
 
-- 已有子域：记下 `subdomain`，不要再 PUT 一个新的。
-- 没有子域：停下来问用户要一个子域标签，然后 `PUT /accounts/{account_id}/workers/subdomain`，请求体 `{ "subdomain": "<用户给的标签>" }`。不要自己编一个去覆盖。
+先向用户要主机名，例如 `relay.example.com`。用户没给就先 `GET /zones?account.id={account_id}&status=active&per_page=50`。
 
-然后：
+- `result` 是空的：停。告诉用户需要一个已经接入这个 Cloudflare 账号、且飞书能访问的域名。不要创建 zone，不要购买域名，不要改用 `workers.dev`。
+- 有 zone：把 zone 的 `name` 告诉用户，请用户指定要绑的主机名。不要自己选顶点域名，那会让整站都进这个 Worker。
 
-`POST .../workers/scripts/{script_name}/subdomain`
+用户给了主机名之后，确认它落在这个账号的一个 active zone 上。从主机名本身开始，逐级去掉最左边的一段，对每一级调用：
 
-请求体：`{ "enabled": true, "previews_enabled": false }`。
+`GET /zones?account.id={account_id}&name={这一级}&status=active`
 
-公网源站是 `https://<脚本名>.<subdomain>.workers.dev`。把这个源站交给下一份说明。自定义域名不在这份说明里。
+用命中的最长那一级。它的 `result[0].id` 是 `zone_id`，`result[0].name` 是 zone 名，`result[0].status` 必须是 `active`。一级都没命中：停。这个主机名不在本账号的 active zone 里。不要注册新域名，不要改用 `workers.dev`。
 
-### 9. 第一次创建的健康检查
+再查这个主机名有没有被别的 Worker 占用：
 
-`GET https://<源站>/healthz`，不带 Authorization。
+`GET /accounts/{account_id}/workers/domains?hostname={主机名}`
+
+已有记录且 `service` 不是这次的脚本名：停，不要改掉别人的绑定。`service` 已是这次的脚本名且 `enabled` 为 true：不用再 PUT，直接做健康检查。
+
+否则在脚本已经创建之后：
+
+`PUT /accounts/{account_id}/workers/domains`
+
+请求体只写这几项。`id`、`cert_id`、`environment` 是响应里的只读字段，不要放进请求：
+
+```json
+{
+  "hostname": "<用户指定的主机名>",
+  "service": "<这次的脚本名>",
+  "zone_id": "<上一步的 zone id>",
+  "zone_name": "<上一步的 zone 名>",
+  "enabled": true,
+  "previews_enabled": false
+}
+```
+
+官方说明：账号里要已有 active zone，Worker 已存在；绑上之后由 Cloudflare 写 DNS 并签发证书，主机名上已有 CNAME 时会失败。[Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)。接口是 [Attach Worker Domain](https://developers.cloudflare.com/api/resources/workers/subresources/domains/methods/update/)。
+
+响应 `success: true`，且 `result.hostname` 等于用户指定的主机名，才算绑上。失败就停，把不含密钥的错误告诉用户。不要删用户原有的 DNS 记录来重试，也不要改用 `workers.dev`。
+
+公网源站是 `https://<主机名>`。后面的说明、飞书事件地址、自定义 MCP 的 Server URL，都用这个源站。
+
+### 9. 用自定义域名做健康检查
+
+`GET https://<主机名>/healthz`，不带 Authorization。不要对 `workers.dev` 做这次判断。
 
 下面同时成立，第一次创建才算成功：
 
@@ -159,7 +191,13 @@ npm run build
 
 这时还没有用户自己的绑定。`feishu_bindings` 里会有一条代码自带的回退绑定，`feishu_crypto_ingress.status` 为 `fail_closed`，`blockers` 里是 `PILOT_*` 那几个名字。这是预期结果。那条绑定的 id 写在 `worker/src/relay/direct-target.ts` 的 `PILOT_DIRECT_BINDING_ID`。不要给它补密钥，也不要把它当成用户的绑定。顶层的 `feishu_crypto_ingress` 描述的是加载顺序里的第一条，所以也会是 `fail_closed`。`live_feishu_verified` 始终是 false。`live_window_open: true` 只是旧字段，不控制开关。
 
-健康检查不是 200，或四个开关不是上面的值：停。不要为了让它变绿去加 Secret 或打开开关。
+健康检查不是 200，或四个开关不是上面的值：停。证书刚签发时这次 GET 可能还失败；失败就停在这一步，不要为了让它变绿去加 Secret、打开开关，或改用 `workers.dev` 充当飞书地址。
+
+### 10. 可选：用 workers.dev 看脚本是否起来
+
+这一步不做也可以。它只回答「Worker 进程是否已在 `workers.dev` 上响应」，不能当作飞书事件地址，也不能代替第 9 步的自定义域名检查。
+
+先 `GET /accounts/{account_id}/workers/subdomain`。没有子域或这次调用失败就跳过，不要新建子域。已有子域时，可以 `POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain`，请求体 `{ "enabled": true, "previews_enabled": false }`，然后 `GET https://<脚本名>.<子域>.workers.dev/healthz`。这次 GET 失败不影响第 9 步已经通过的安装。飞书请求地址仍然只用第 8 步的自定义主机名。
 
 ## 登记一条绑定
 
@@ -168,7 +206,7 @@ npm run build
 | 值 | 放在 |
 | --- | --- |
 | 用户自定的 `binding_id` | 列 `binding_id`，并出现在事件路径里 |
-| 这个 Grok Bot 的 id（UUID） | 列 `grok_bot_id` |
+| 这个 Grok Bot 的 id，可空 | 列 `grok_bot_id`。见下面 |
 | 飞书 App ID（`cli_` 开头） | 列 `feishu_app_id` |
 | `https://open.feishu.cn` 或 `https://open.larksuite.com` | 列 `feishu_domain` |
 | 机器人 open_id（`ou_` 开头） | 列 `bot_open_id` |
@@ -180,6 +218,8 @@ npm run build
 | 这条绑定自己的 MCP Bearer（至少 16 个字符） | 列 `mcp_http_bearer`，并已填进自定义连接器的请求头 |
 
 `binding_id` 符合 `^[a-z0-9][a-z0-9-]{0,63}$`。它不能等于 `PILOT_DIRECT_BINDING_ID`。等于的话这一行不会盖过那条回退绑定，停下来另要一个 id。不要从 `worker/wrangler.toml` 抄 Bot id 或应用 id。
+
+`grok_bot_id` 是这个既有 Grok Bot 自己的 id，不是飞书的 App ID 或 open_id。列 `binding_settings.grok_bot_id` 可空。只有已经确知这个 UUID 时才写入；不知道就在 SQL 里写 `NULL`。有值时必须是 UUID，否则这一行在加载时会被判为无效。不要编一个 UUID，不要填空字符串，也不要从仓库里的模板抄。
 
 Encrypt Key 和 Verification Token 短于 8 个字符时，这条路由保持失败关闭。MCP Bearer 短于 16 个字符时不当作凭证。
 
@@ -203,7 +243,7 @@ INSERT INTO binding_settings (
 ) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, 'mention', ?, ?, ?, ?, ?, ?, ?)
 ```
 
-`params` 顺序：binding_id、grok_bot_id、feishu_app_id、feishu_domain、bot_open_id、当前毫秒时间、同一个毫秒时间、app_secret、encrypt_key、verification_token、grok_webhook_url、grok_webhook_bearer。
+知道 UUID 时，`params` 顺序是：binding_id、grok_bot_id、feishu_app_id、feishu_domain、bot_open_id、当前毫秒时间、同一个毫秒时间、app_secret、encrypt_key、verification_token、grok_webhook_url、grok_webhook_bearer。不知道 UUID 时，把 `VALUES` 里第二个 `?` 换成 SQL 的 `NULL`，`params` 里不要为它留位置。
 
 第二条：
 
@@ -215,7 +255,7 @@ WHERE binding_id = ?
 
 唯一约束冲突就停。不要改成覆盖已有行，除非用户明确说要更新的是刚才插入、插错了的那一行。
 
-然后再 `GET /healthz`。在 `feishu_bindings` 里找到用户的 `binding_id`，下面同时成立才算登记成功：
+然后再对自定义域名 `GET https://<主机名>/healthz`。在 `feishu_bindings` 里找到用户的 `binding_id`，下面同时成立才算登记成功：
 
 - `feishu_crypto_ingress.status` 为 `configured_unverified`
 - `feishu_crypto_ingress.blockers` 为 `[]`
@@ -226,7 +266,7 @@ WHERE binding_id = ?
 
 用户的 `binding_id` 不在数组里：停。常见原因是 id 或飞书 app id 和回退绑定撞了，或设置了无效的 `RELAY_BINDINGS_JSON`（无效时中转不读这张表）。不要打印密钥去排查。
 
-登记成功之后，回到飞书说明保存请求地址：`https://<源站>/feishu/<binding_id>/events`。
+登记成功之后，回到飞书说明保存请求地址：`https://<自定义主机名>/feishu/<binding_id>/events`。不要把 `workers.dev` 填进这个地址。
 
 ## 以后更新
 
@@ -245,7 +285,7 @@ WHERE binding_id = ?
 }
 ```
 
-6. 再请求一次 `GET /healthz`。四个开关应与更新前一致，除非用户正在做下一节。
+6. 再对同一个自定义主机名请求一次 `GET /healthz`。四个开关应与更新前一致，除非用户正在做下一节。
 
 这次更新不是 `wrangler deploy`。`connector/deploy-worker.sh pilot-update` 做的是同一条 versions 路径；Bot 用连接器直接调用上面的 API 即可。不要对不是这次新建、用户也没有点名要更新的脚本执行更新。
 
@@ -268,7 +308,7 @@ WHERE binding_id = ?
 
 `ENABLE_PILOT_SYNTHETIC_INGRESS` 保持 `false`。不要为了改开关去 PATCH script-settings。
 
-切流之后 `GET /healthz` 应是 `masterDryRun` false、`grok_dispatch_live` true、`feishu_egress_live` true、`pilot_synthetic_ingress_enabled` false。用户绑定仍是 `configured_unverified`，`live_feishu_verified` 仍是 false。飞书是否真的收到回复，以飞书会话为准，健康检查不会变成「已验证」。
+切流之后，对同一个自定义主机名 `GET /healthz` 应是 `masterDryRun` false、`grok_dispatch_live` true、`feishu_egress_live` true、`pilot_synthetic_ingress_enabled` false。用户绑定仍是 `configured_unverified`，`live_feishu_verified` 仍是 false。飞书是否真的收到回复，以飞书会话为准，健康检查不会变成「已验证」。
 
 ## 失败时停在哪里
 
@@ -279,11 +319,13 @@ WHERE binding_id = ?
 | `npm run build` 要真的部署 | 打包这一步 | 不要去掉 `--dry-run` |
 | PUT 失败 | 脚本创建 | 不要删脚本重试，除非用户确认删的是这次失败的新脚本 |
 | 迁移中途 SQL 失败 | 失败的那一条语句 | 不要 DROP，不要跳过后面的文件 |
-| Cron 或 workers.dev 失败 | 对应的那一次 API | 健康检查不会代表这两步已完成 |
-| `/healthz` 不是 200，或四个开关不对 | 第一次创建的检查 | 不要打开开关 |
+| 账号里没有 active zone，或主机名不属于其中 | 第 8 步 | 不要创建 zone，不要购买域名，不要改用 `workers.dev` |
+| 主机名已绑在别的 Worker 上，或 PUT 域名失败 | 第 8 步 | 不要删用户原有 DNS，不要改用 `workers.dev` |
+| 自定义域名上的 `/healthz` 不是 200，或四个开关不对 | 第 9 步 | 不要打开开关，不要改用 `workers.dev` 当飞书地址 |
+| 可选的 `workers.dev` 检查失败 | 第 10 步可以跳过 | 不要因此改飞书事件地址 |
 | 用户绑定不在 `feishu_bindings` 里，或仍是 `fail_closed` | 登记绑定 | 不要保存飞书请求地址，不要打开真实收发 |
 | 用户没有明确说打开真实收发 | 上一节之前 | 不要改那四个开关 |
 
 ## 这份说明没有代替真实跑通的部分
 
-写这份说明时没有对任何账号执行上述 API。第一次 PUT 不发送 `logpush` 和 `observability`；新脚本上平台自己的默认值，要以那一次 PUT 的响应为准，不要事后 PATCH script-settings 去改日志。自定义域名、以及「让机器人响应群里每一条消息」，都不在这份说明里。
+写这份说明时没有对任何账号执行上述 API。第一次 PUT 不发送 `logpush` 和 `observability`；新脚本上平台自己的默认值，要以那一次 PUT 的响应为准，不要事后 PATCH script-settings 去改日志。自定义域名绑上之后，证书和 DNS 由 Cloudflare 签发；这份说明不能代替飞书后台那一次网址校验。`workers.dev` 只可选来看 Worker 是否起来，不能当作飞书回调。「让机器人响应群里每一条消息」不在这份说明里。
