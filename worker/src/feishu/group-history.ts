@@ -357,6 +357,16 @@ const SKIP_CONTENT_KEYS = new Set([
 const TEXT_CONTENT_KEYS = new Set(["text", "content", "title", "summary", "topic", "name", "placeholder", "label"]);
 
 /**
+ * 入站要交给例程的可读文字。图片和文字在同一条时，事件的 message_type 是 post，不是 text。
+ * 单独一张图片是 image。抽取与群历史相同：正文保留，图片写成「[图片]」，不带 image_key。
+ */
+export function readableInboundText(msgType: string, content: string | undefined): string | undefined {
+  if (msgType === "image") return "[图片]";
+  if (msgType !== "post") return undefined;
+  return extractTypedBody("post", content);
+}
+
+/**
  * 飞书获取富文本时，md 标签只留在 content_v2；content 会把 Markdown 改写成 text 等标签。
  * 优先用 content_v2 里的原文，抽不出可读文字再退回 content。标签去掉，话语顺序保留。
  */
@@ -467,9 +477,14 @@ function collectBlocks(blocks: unknown[]): string[] {
   const lines: string[] = [];
   for (const block of blocks) {
     if (Array.isArray(block)) {
-      const line = block.map((node) => joinParts(collectReadable(node)) ?? "").join("");
-      const trimmed = line.replace(/\s+/g, " ").trim();
-      if (trimmed) lines.push(trimmed);
+      // 同一段里的文字、链接和 @ 之间留空格，避免「@名字正文」粘在一起。
+      const line = block
+        .map((node) => joinParts(collectReadable(node)) ?? "")
+        .filter(Boolean)
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (line) lines.push(line);
       continue;
     }
     const piece = joinParts(collectReadable(block));
