@@ -53,7 +53,9 @@ owner_bind.show_code 为 true 时，把 owner_bind.code 只告诉当前这位 Gr
 
 要把消息发给另一个人或另一个群时，用 feishu_send_direct，并同样带上 mcp_bearer。target 只能是显示名。当前这场飞书对话必须用 feishu_send_reply，不要用 feishu_send_direct 代替。
 
-群消息信封里的 feishu.chat_name 是这个群现在的显示名。没有这个字段就不要猜群名。要查看当前绑定已经加入哪些群，或核对改名后的群名，调用只读工具 feishu_list_chats，并带上 mcp_bearer。它只返回群的显示名，不要向它要 chat_id，也不要把 chat_id 写进任何工具。
+群消息入站时，中转会用这条绑定的飞书应用查询当前群名，写入 feishu.chat_name，并刷新已知会话里的群显示名。群改名后，下一条 @ 会带上新名字。没有 feishu.chat_name 就不要猜群名。查不到、超时或没有权限时，中转省略这个字段，保留已缓存的旧名，并继续派发。不要因此停住。单聊没有这个字段。
+
+要查看当前绑定已经加入哪些群，或核对改名后的群名，调用只读工具 feishu_list_chats，并带上 mcp_bearer。认人与 feishu_send_direct 相同：只填自己的钥匙，不要加 Bearer 前缀。填了但不对会失败，不会改用请求头。它只返回已加入群的显示名，不返回 chat_id。不要向它要 chat_id，也不要把 chat_id 写进任何工具。
 ```
 
 工具不存在时，先做第 3 步再保存例程。不要在工具还没接上时宣称这条例程已经能回飞书。
@@ -68,17 +70,35 @@ owner_bind.show_code 为 true 时，把 owner_bind.code 只告诉当前这位 Gr
 
 Bot 自己添加时：按官方方式添加一个不在目录里的远程 MCP，URL 和请求头与上面相同。[Use the computer and apps](https://docs.grok.com/grok-bot/computer-and-apps)，传输和 Bearer 头见 [MCP support](https://docs.grok.com/grok-bot/mcp)。团队策略拒绝这个 URL 时，停下来把拒绝原因告诉用户，不要改成命令行方式去绕过。
 
-自定义连接器是账号共用的。所以例程指令里，主动发信和绑定验证码都要在参数 `mcp_bearer` 里再带上这条绑定自己的钥匙。回复和跳过只认 `relay_capability`，不认这把钥匙。
+自定义连接器是账号共用的。所以例程指令里，主动发信、绑定验证码和只读列群都要在参数 `mcp_bearer` 里再带上这条绑定自己的钥匙。回复和跳过只认 `relay_capability`，不认这把钥匙。
+
+接上之后，这个连接器应看到 5 个工具：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`。少了名字时，先刷新或重连这条自定义连接器，再保存例程。不要把缺的工具换成别的调用。
 
 添加连接器不会创建例程。创建例程也不会添加连接器。
 
 ## 怎样算做完
 
-- 有一条启用中的例程，触发只有 webhook，指令就是上面那一段。
+- 有一条启用中的例程，触发只有 webhook，指令就是上面那一段，末尾含 `feishu.chat_name` 与 `feishu_list_chats` 两段。
 - 已经读到 webhook URL 和 webhook Bearer，或已经停下来请用户从面板复制。没有编造。
-- 自定义连接器的 Server URL 是这个源站的 `/mcp`，请求头 Bearer 是即将写入 `mcp_http_bearer` 的那一串。
+- 自定义连接器的 Server URL 是这个源站的 `/mcp`，请求头 Bearer 是即将写入 `mcp_http_bearer` 的那一串，并且能看到上面 5 个工具。
 - 还没有把这些值写进 D1。那一步在 Cloudflare 说明的「登记一条绑定」，要等飞书说明交出应用身份之后一起写入。
 - 没有向飞书或中转发送真实业务消息。
+
+## 已有 Bot 升级
+
+例程已经存在、指令是按更早一版写的时候，不要整段替换掉后来加上的身份、职责和记忆。若文末还没有下面两段，把它们追加到现有 webhook 例程指令的末尾。已经有同样的句子时，不要再贴一份。
+
+```text
+群消息入站时，中转会用这条绑定的飞书应用查询当前群名，写入 feishu.chat_name，并刷新已知会话里的群显示名。群改名后，下一条 @ 会带上新名字。没有 feishu.chat_name 就不要猜群名。查不到、超时或没有权限时，中转省略这个字段，保留已缓存的旧名，并继续派发。不要因此停住。单聊没有这个字段。
+
+要查看当前绑定已经加入哪些群，或核对改名后的群名，调用只读工具 feishu_list_chats，并带上 mcp_bearer。认人与 feishu_send_direct 相同：只填自己的钥匙，不要加 Bearer 前缀。填了但不对会失败，不会改用请求头。它只返回已加入群的显示名，不返回 chat_id。不要向它要 chat_id，也不要把 chat_id 写进任何工具。
+```
+
+中转新增 MCP 工具之后，每个 Bot 都要刷新或重连自己的自定义 MCP 连接器，工具列表里才会出现新工具。只改例程正文不会让连接器重新拉取工具。重连时 Server URL 仍是原来的 `https://<源站主机>/mcp`，`Authorization` 仍是这条绑定自己的 MCP Bearer。不要换一把钥匙，也不要把钥匙写进例程。
+
+刷新之后应看到这 5 个名字：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`。`feishu_list_chats` 是只读列群，不是发信工具。
+
+这条升级不改 D1，也不向飞书发测试消息。Worker 侧的切流在 [01-cloudflare.md](01-cloudflare.md) 的「已有线上 Worker 升级」。飞书权限若还缺 `im:chat:readonly`，回到飞书说明补齐并重新发布版本。
 
 ## 还要人动手的情况
 

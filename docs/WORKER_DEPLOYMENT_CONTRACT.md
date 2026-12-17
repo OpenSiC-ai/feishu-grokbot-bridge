@@ -37,7 +37,7 @@ wrangler d1 migrations apply RELAY_DB --remote
 | `RELAY_GROK_DISPATCH_LIVE` | `false` | Independent Grok POST |
 | `RELAY_FEISHU_EGRESS_LIVE` | `false` | Feishu API off |
 | `ENABLE_PILOT_SYNTHETIC_INGRESS` | `false` | **Must stay false in production** until pilot window |
-| `RELAY_CAPABILITY_TTL_MS` | `7200000` | 2 h |
+| `RELAY_CAPABILITY_TTL_MS` | `7200000` | 2 h. An explicit plaintext overrides this default. Inherit keeps the live text, so an existing worker whose text is not already `7200000` must set that binding to `7200000` in the same versions upload. See [docs/install/01-cloudflare.md](install/01-cloudflare.md). Do not use `wrangler deploy` |
 | `RELAY_DEDUP_TTL_MS` | `86400000` | 24 h |
 | `PILOT_BINDING_ID` | `pilot-jiang-sicheng` | |
 | `PILOT_GROK_BOT_ID` | Jiang SiCheng UUID | |
@@ -66,7 +66,9 @@ wrangler d1 migrations apply RELAY_DB --remote
 | GET | `/pilot/receipt/status` | Bearer | `?correlation_id=` only; `?capability=` is 400; capability redacted in JSON |
 | POST | `/feishu/<binding>/events` | Feishu signature | WebCrypto URL check, decrypt, token/app_id check, group @ filter, `message_id` dedup. **503** `feishu_ingress_fail_closed` when required settings are missing. A binding loaded from `binding_settings` uses only its own plaintext secret columns, or its own `*_env` names when those columns are empty. It does not borrow `PILOT_*` ingress secrets. Response never includes `relay_capability` |
 
-## MCP tool
+## MCP tools
+
+The handler registers five tools: `feishu_send_reply`, `feishu_skip_reply`, `feishu_send_direct`, `feishu_owner_code`, and `feishu_list_chats`. `feishu_list_chats` is read-only. Identity matches `feishu_send_direct` (`mcp_bearer`; an invalid body bearer fails closed and does not fall back to the header). The result is joined-chat display names only. It does not return `chat_id`. `im:chat:readonly` is the scope for inbound `feishu.chat_name`, send-by-group-name, and this list.
 
 Inbound group @ dispatch may include ephemeral `message.group_recent` and `message.replied_to` (one page, up to 20 chat messages via `GET /open-apis/im/v1/messages`, plus `GET /messages/{id}` when `parent_id` is present). These are not stored in `prior_turns`. This path is implemented but **not deployed**, and needs published scopes `im:message:readonly` and `im:message.group_msg` (not the broader `im:message`). Failures degrade to `message.group_history_error` and still dispatch. Unmentioned group messages stay dropped.
 

@@ -1,4 +1,4 @@
-> 这是试点阶段的记录，不是新用户的安装步骤。安装见 [docs/install](install/01-cloudflare.md)。文中「不要加 `im:message.group_msg`」以及图片权限 `im:resource:upload` 是早期最小集。当前清单是 [飞书机器人说明](install/03-feishu-bot.md) 里的 11 项，仍然不要开通 `im:message`。
+> 这是试点阶段的记录，不是新用户的安装步骤。安装见 [docs/install](install/01-cloudflare.md)。当前权限清单是 [飞书机器人说明](install/03-feishu-bot.md) 里的 11 项，仍然不要开通 `im:message`。更早的草稿只收单聊和群 @，图片权限写的是已停用的 `im:resource:upload`。下面的开通步骤已改成这 11 项。权限变更后必须重新创建版本并发布。
 
 # 飞书应用接入前清单
 
@@ -63,15 +63,13 @@ Secret 至少 8 个字符。加载时会去掉首尾空白，中间的空格保�
 
 ## Aaron：创建飞书应用（逐步）
 
-做完之前**不要**在飞书后台保存请求地址。网址校验和一条真实单聊入站已经在试点上走过；飞书出站默认仍然关闭，真实回信还没验收。
+做完之前**不要**在飞书后台保存请求地址。网址校验和一条真实单聊入站已经在试点上走过；飞书出站默认仍然关闭，真实回信还没验收。登录开放平台只在用户自己的电脑、自己的浏览器里进行，不要在远程或共用的 Bot 电脑上登录飞书账号。
 
 1. 打开 [飞书开放平台](https://open.feishu.cn/app)，创建**企业自建应用**。一个应用只服务蒋思橙这一个 Bot，不要复用别的应用的 Encrypt Key。
 2. 在「凭证与基础信息」看到 **App ID**（`cli_` 开头）。App Secret 只留在开放平台页面上，按下一节进入 Worker Secret。不要截图发到聊天。
 3. 打开应用能力里的**机器人**。
-4. 权限管理只加这两条，用来收 `im.message.receive_v1`：
-   - `im:message.p2p_msg:readonly`：用户发给机器人的单聊
-   - `im:message.group_at_msg:readonly`：群里 @ 机器人的消息
-5. **不要**加 `im:message.group_msg`（群里全部消息，过宽），也不要加更宽的 `im:message`（获取与发送）。上面两条只读权限**不能**发消息。回复接口的最小权限是 `im:message:send_as_bot`（以应用的身份发消息）。回执表情 `Status_PrivateMessage` 另外需要普通权限「发送、删除消息表情回复」`im:message.reactions:write_only`。要让回复里的图片显示，再加 `im:resource:upload`（上传文件 V2）。不要为了表情或图片改开 `im:message`，也不要改开更宽的 `im:resource`。代码默认不发送。真正回信前开通这些项并再发布版本。没有表情权限时，表情会失败，正式回复仍会发送。没有上传权限时，带图片的那一次回复不会发出。不要在聊天里贴 App Secret。
+4. 权限管理开通 [飞书机器人说明](install/03-feishu-bot.md) 里的 11 项：`contact:contact.base:readonly`、`contact:user.base:readonly`、`im:chat:readonly`、`im:message.group_at_msg:readonly`、`im:message.group_msg`、`im:message.group_msg.include_bot:read`、`im:message.p2p_msg:readonly`、`im:message.reactions:write_only`、`im:message:readonly`、`im:message:send_as_bot`、`im:resource`。`im:chat:readonly` 同时用于入站补群名、按群名主动发消息和 `feishu_list_chats`。
+5. 不要开通更宽的 `im:message`。飞书已不再接受旧权限 `im:resource:upload`，图片用 `im:resource`。没有表情权限时，表情会失败，正式回复仍会发送。没有上传权限时，带图片的那一次回复不会发出。不要在聊天里贴 App Secret。
 6. 可用范围**先只选本人**。不要在这一步保存事件请求地址。
 7. 「事件与回调」选择**将事件发送至开发者服务器**（不要选长连接；这套 Worker 没有飞书 SDK 长连接）。
 8. 在加密策略里生成 **Encrypt Key** 和 **Verification Token**。先不要填请求地址，先不要点保存 URL。
@@ -79,7 +77,7 @@ Secret 至少 8 个字符。加载时会去掉首尾空白，中间的空格保�
 10. **先做仅本人可用的首次发布**（创建版本并发布）。企业自建一般要管理员通过。这一步是为了让机器人身份存在。发布前仍然不要保存事件请求地址。
 11. 首次发布成功后，再取机器人 open_id：用 App Secret 换 `tenant_access_token`，请求 `GET https://open.feishu.cn/open-apis/bot/v3/info`，读取 `bot.open_id`（`ou_` 开头）。App Secret 和 access token 不要进日志、不要进聊天。把 open_id 交给运维写入 `PILOT_FEISHU_BOT_OPEN_ID`。没有这次发布，就还没有可查询的机器人 open_id。
 12. **等健康检查里入站四项不再出现在 `blockers` 里**，再保存请求地址（见下面的 URL）。保存时飞书发送的是加密 `url_verification`，官方不带业务签名头。Worker 应在 1 秒内只返回 `{ "challenge": "<原值>" }`。后台显示成功，才算 URL 校验通过。`live_feishu_verified` 不会因此变成 true。
-13. 订阅事件 **`im.message.receive_v1`**。不要订群全量事件。若权限或可用范围相对首次发布有变化（例如把测试群加进可用范围、把机器人拉进该群），**再发布一次**版本。
+13. 订阅事件 **`im.message.receive_v1`**。不要为了「群里所有消息」再订一套别的事件。若权限或可用范围相对首次发布有变化（例如补上 `im:chat:readonly`、把测试群加进可用范围、把机器人拉进该群），必须再创建一次版本并发布。不发布，新权限不会生效。
 14. 再用测试账号在群里 @ 机器人、以及单聊发文本，不在本轮范围内。飞书侧看不到机器人回复（出站仍关）。
 
 ### 事件订阅 URL 模板

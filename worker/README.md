@@ -1,6 +1,8 @@
 # feishu-grokbot-relay-worker
 
-新安装不要从这份英文笔记起步。三份安装说明在 [docs/install](../docs/install/01-cloudflare.md)。下面是运行时约定。
+新安装不要从这份英文笔记起步。三份安装说明在 [docs/install](../docs/install/01-cloudflare.md)。已有 Worker 换代码走该说明的「已有线上 Worker 升级」（`POST .../versions?bindings_inherit=strict`，不要 `wrangler deploy`）。若线上明文 `RELAY_CAPABILITY_TTL_MS` 仍是 `900000`，同一次上传改成 `7200000`。既有 Bot 把群名和 `feishu_list_chats` 两段追加到 webhook 例程末尾，并刷新自定义 MCP 连接器。下面是运行时约定。
+
+The MCP server registers five tools: `feishu_send_reply`, `feishu_skip_reply`, `feishu_send_direct`, `feishu_owner_code`, `feishu_list_chats`. `feishu_list_chats` is read-only, uses `mcp_bearer` the same way as `feishu_send_direct`, and returns joined-chat display names only (no `chat_id`). `im:chat:readonly` covers inbound `feishu.chat_name`, send-by-group-name, and that list. `relay_capability` defaults to 2 hours (`7200000`) when `RELAY_CAPABILITY_TTL_MS` is unset. An explicit env value overrides the default.
 
 Cloudflare Workers pilot relay. MCP: **`createMcpHandler`** ([CF docs](https://developers.cloudflare.com/agents/model-context-protocol/apis/handler-api/)) with `@modelcontextprotocol/server@2.3.1` + `agents@0.34.0` (stateless, no Durable Object session).
 

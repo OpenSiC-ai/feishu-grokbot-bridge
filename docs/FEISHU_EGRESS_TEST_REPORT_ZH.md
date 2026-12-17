@@ -24,7 +24,7 @@
 
 回执表情 `Status_PrivateMessage` 另要普通权限 **`im:message.reactions:write_only`**（发送、删除消息表情回复）。不要为此改开 `im:message`。没有这项权限时，加表情失败，正式回复仍发送。不需要新 Secret。
 
-Aaron 在真正回信前要开通 `im:message:send_as_bot` 和 `im:message.reactions:write_only` 并发布版本。不要为此打开 `RELAY_FEISHU_EGRESS_LIVE`，也不要把 App Secret 贴出来。若 Worker 里还没有 `PILOT_FEISHU_APP_SECRET`，打开 egress 时会 fail-closed；那是原有 Secret 名，本次没有读取或重写。
+Aaron 在真正回信前要开通 `im:message:send_as_bot` 和 `im:message.reactions:write_only` 并发布版本。当前完整清单是飞书机器人说明里的 11 项；图片权限是 `im:resource`，不再使用已停用的 `im:resource:upload`。权限变更后必须重新创建版本并发布。不要开通 `im:message`。不要为此打开 `RELAY_FEISHU_EGRESS_LIVE`，也不要把 App Secret 贴出来。若 Worker 里还没有 `PILOT_FEISHU_APP_SECRET`，打开 egress 时会 fail-closed；那是原有 Secret 名，本次没有读取或重写。
 
 ## 测试
 

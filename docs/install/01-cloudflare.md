@@ -11,8 +11,10 @@
 1. 做完本文的「第一次创建」。这时还没有飞书密钥，也没有例程地址。记下 Cloudflare 账号、Worker 脚本名、D1 的 database id，以及公网源站 `https://<用户指定的自定义主机名>`。这个主机名必须是该 Cloudflare 账号里已经有的域名，飞书服务器要访问得到。`*.workers.dev` 不能当作这个源站，也不能填进飞书的事件请求地址。
 2. 按 [02-grok-webhook-routine.md](02-grok-webhook-routine.md) 建 webhook 例程并添加自定义 MCP 连接器。那一份交出：例程的 webhook URL、例程的 webhook Bearer、这条绑定自己的 MCP Bearer。
 3. 按 [03-feishu-bot.md](03-feishu-bot.md) 创建飞书应用，发布后取机器人 open_id。那一份交出：App ID、App Secret、Encrypt Key、Verification Token、bot open_id。事件请求地址先不要保存。
-4. 回到本文「登记一条绑定」，把上面的值写进 D1。健康检查里这条绑定变为 `configured_unverified` 之后，再回到飞书说明保存请求地址。
+4. 回到本文「登记一条绑定」，把上面的值写进 D1。`binding_id` 在这一步写入之前就要选定，规则见该节；选定不等于已经插入。健康检查里这条绑定变为 `configured_unverified` 之后，再回到飞书说明保存请求地址。
 5. 「打开真实收发」单独做，而且只在用户明确说可以之后、只对这次新建的脚本做。
+
+已经在跑的脚本不要走「第一次创建」。换代码见文末「已有线上 Worker 升级」。
 
 密钥只记名字和放在哪一列。不要把值写进仓库、`wrangler.toml`、日志或回复里。
 
@@ -60,7 +62,7 @@
 
 `GET .../workers/scripts/{script_name}/settings`。
 
-- 响应 `success: true`：脚本已经在。停。不要 PUT。这不是「以后更新」。问用户要一个新名字，或等用户明确说这就是他要更新的那一个脚本。
+- 响应 `success: true`：脚本已经在。停。不要 PUT。这不是「已有线上 Worker 升级」。问用户要一个新名字，或等用户明确说这就是他要更新的那一个脚本。
 - 脚本不存在（请求失败，或 `success` 不是 true）：继续。
 
 ### 3. 创建 D1
@@ -113,7 +115,9 @@ npm run build
 ]
 ```
 
-不要在 metadata 里放 `logpush`、`observability`、`tail_consumers`。不要放 `PILOT_*`、`RELAY_BINDINGS_JSON`、`RELAY_LIVE_UNTIL_MS`、`RELAY_MCP_HTTP_BEARER`，也不要放任何 `secret_text`。
+不要在 metadata 里放 `logpush`、`observability`、`tail_consumers`。不要放 `PILOT_*`、`RELAY_BINDINGS_JSON`、`RELAY_LIVE_UNTIL_MS`、`RELAY_MCP_HTTP_BEARER`、`RELAY_CAPABILITY_TTL_MS`，也不要放任何 `secret_text`。
+
+`RELAY_CAPABILITY_TTL_MS` 不写入这次创建。变量不存在时，代码默认是 `7200000`（2 小时）。不要把它写成 `900000`。
 
 响应 `success: true` 才算脚本已创建，并且这次 PUT 已经带上 100% 的 deployment。失败就停。不要删掉脚本再试，先把错误原文里不含密钥的部分告诉用户。
 
@@ -268,13 +272,15 @@ WHERE binding_id = ?
 
 登记成功之后，回到飞书说明保存请求地址：`https://<自定义主机名>/feishu/<binding_id>/events`。不要把 `workers.dev` 填进这个地址。
 
-## 以后更新
+## 已有线上 Worker 升级
 
-这一节只用于已经存在的脚本。`GET .../settings` 不是 `success: true` 时，停，回到「第一次创建」。不要对不存在的脚本调用 `POST .../versions`。
+这一节就是以后更新已经存在的脚本，包括把当前仓库的代码切到一条已经在跑的中转上。`GET .../settings` 不是 `success: true` 时，停，回到「第一次创建」。不要对不存在的脚本调用 `POST .../versions`。
 
-1. 再执行一次「在本地打出脚本」。
-2. `GET .../settings`，记下 `result.bindings` 里每一个 `name`。一个都不要漏。
-3. `POST .../versions?bindings_inherit=strict`。metadata 里每个已有名字一条 `{ "type": "inherit", "name": "<该名字>" }`，再加上新的模块。不要写 `observability` 或 `logpush`。不要在 bindings 里放密钥的值。查询参数 `bindings_inherit=strict` 的意思是：某个 `inherit` 名字对不上最近一次上传的版本时，这次上传失败（错误 10057），而不是悄悄丢掉绑定。
+必须走官方版本接口，不要用 `wrangler deploy`，也不要加 `--keep-vars`。Wrangler 在 versions 路径上会改 script-settings 里的日志设置。`--keep-vars` 只保留明文和 JSON 绑定，不管 observability 和 logpush。
+
+1. 再执行一次「在本地打出脚本」。`npm run build` 必须仍带 `--dry-run`。
+2. `GET .../settings`，记下 `result.bindings` 里每一个 `name`。一个都不要漏。只为了核对 `RELAY_CAPABILITY_TTL_MS` 这一项的 `text` 时，看它是不是下面说的旧值。不要把其他绑定的 `text` 写进日志或回复。
+3. `POST .../versions?bindings_inherit=strict`。metadata 里，除了下一款的例外，每个已有名字一条 `{ "type": "inherit", "name": "<该名字>" }`，再加上新的模块。不要写 `observability` 或 `logpush`。不要在 bindings 里放密钥的值。查询参数 `bindings_inherit=strict` 的意思是：某个 `inherit` 名字对不上最近一次上传的版本时，这次上传失败（错误 10057），而不是悄悄丢掉绑定。
 4. 从上传响应取出 `result.id` 作为 version id。
 5. `POST .../deployments`，请求体：
 
@@ -287,7 +293,15 @@ WHERE binding_id = ?
 
 6. 再对同一个自定义主机名请求一次 `GET /healthz`。四个开关应与更新前一致，除非用户正在做下一节。
 
-这次更新不是 `wrangler deploy`。`connector/deploy-worker.sh pilot-update` 做的是同一条 versions 路径；Bot 用连接器直接调用上面的 API 即可。不要对不是这次新建、用户也没有点名要更新的脚本执行更新。
+`inherit` 会原样留下现网明文。代码里的 2 小时默认只在 `RELAY_CAPABILITY_TTL_MS` 这个变量不存在时生效。若第 2 步看到该明文仍是 `900000`，这一条不要 inherit，在同一次 metadata 里改成：
+
+```json
+{ "type": "plain_text", "name": "RELAY_CAPABILITY_TTL_MS", "text": "7200000" }
+```
+
+同一个名字不要既 inherit 又再写一条。名字不存在时不要补上 `900000`；缺省就是代码默认的 `7200000`。已经是 `7200000` 时，这一条照常 inherit。
+
+`connector/deploy-worker.sh pilot-update` 会 inherit `GET /settings` 返回的每一个名字，不会把 `900000` 改成 `7200000`。现网仍是这个旧明文时，不要用该脚本完成这次切流，按上面的 API 自己写 metadata。现网没有这个名字，或已经是 `7200000` 时，该脚本走的是同一条 versions 路径。不要对不是这次新建、用户也没有点名要更新的脚本执行更新。
 
 ## 打开真实收发
 
@@ -300,7 +314,7 @@ WHERE binding_id = ?
 - 用户那条绑定已经是 `configured_unverified`
 - 飞书后台保存请求地址已经成功
 
-用「以后更新」的上传方式，继承每一个已有绑定，并把这三个明文改成：
+用「已有线上 Worker 升级」的上传方式。除了下面这三个要改掉的明文，其余绑定 inherit。若 `RELAY_CAPABILITY_TTL_MS` 仍是 `900000`，这一条同时改成 `7200000`，不要 inherit 旧值。三个开关改成：
 
 - `RELAY_DRY_RUN` = `false`
 - `RELAY_GROK_DISPATCH_LIVE` = `true`
@@ -325,6 +339,7 @@ WHERE binding_id = ?
 | 可选的 `workers.dev` 检查失败 | 第 10 步可以跳过 | 不要因此改飞书事件地址 |
 | 用户绑定不在 `feishu_bindings` 里，或仍是 `fail_closed` | 登记绑定 | 不要保存飞书请求地址，不要打开真实收发 |
 | 用户没有明确说打开真实收发 | 上一节之前 | 不要改那四个开关 |
+| 现网 `RELAY_CAPABILITY_TTL_MS` 仍是 `900000` | 已有线上 Worker 升级的第 3 步 | 不要 inherit 这一条，改成明文 `7200000`。不要 `wrangler deploy` |
 
 ## 这份说明没有代替真实跑通的部分
 

@@ -35,6 +35,8 @@
 
 不要在这次代码验证之前做。不要 `wrangler deploy`（含 remote）。不要 `wrangler d1 migrations apply --remote`。不要改 observability、logpush、cron。不要删 0006 或 0007。
 
+已有 Worker 换代码走 [部署说明](install/01-cloudflare.md) 的「已有线上 Worker 升级」：`POST .../versions?bindings_inherit=strict`，不要 `wrangler deploy`。`inherit` 会留下现网明文。若 `RELAY_CAPABILITY_TTL_MS` 仍是 `900000`，同一次上传改成 `7200000`。代码默认的 2 小时只在这个变量不存在时生效。`connector/deploy-worker.sh pilot-update` 不会改掉这个旧明文。
+
 用 Cloudflare D1 的 HTTP query API，一次一条语句，和 0005、0006、0007 相同。
 
 `POST /accounts/{account_id}/d1/database/{database_id}/query`

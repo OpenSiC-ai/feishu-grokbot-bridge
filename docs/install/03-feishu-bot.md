@@ -6,7 +6,7 @@
 
 ## 交接
 
-开始前要有中转的公网源站，以及一个 `binding_id`（规则见 [01-cloudflare.md](01-cloudflare.md) 的「登记一条绑定」）。源站主机是 Cloudflare 说明里绑上的自定义域名，飞书服务器要访问得到。不要使用 `*.workers.dev`；飞书打到 `workers.dev` 会超时，网址校验不会通过。事件地址是：
+开始前要有中转的公网源站，以及一个已经选定、尚未要求写入 D1 的 `binding_id`（规则见 [01-cloudflare.md](01-cloudflare.md) 的「登记一条绑定」）。源站主机是 Cloudflare 说明里绑上的自定义域名，飞书服务器要访问得到。不要使用 `*.workers.dev`；飞书打到 `workers.dev` 会超时，网址校验不会通过。事件地址是：
 
 ```text
 https://<自定义主机名>/feishu/<binding_id>/events
@@ -36,7 +36,7 @@ https://<自定义主机名>/feishu/<binding_id>/events
 | --- | --- |
 | `contact:contact.base:readonly` | 按姓名找人时读取通讯录范围 |
 | `contact:user.base:readonly` | 读取用户姓名 |
-| `im:chat:readonly` | 按群名查找这个机器人已经加入的群，入站时读取当前群名，以及列出已加入群的显示名 |
+| `im:chat:readonly` | 同时支撑三件事：入站时用应用身份读取当前群名并写入 `feishu.chat_name`、按群名主动发消息、`feishu_list_chats` 只列出已加入群的显示名。不要为了这三件事改开更宽的 `im:chat` 或 `im:chat:read` |
 | `im:message.group_at_msg:readonly` | 接收群里 @ 机器人的消息 |
 | `im:message.group_msg` | 读取群里的用户消息，供 @ 本机器人之后带上近期上下文。飞书也会因此推送群消息事件；没有 @ 到本机器人的事件，中转应答后丢弃，不叫醒例程 |
 | `im:message.group_msg.include_bot:read` | 接收群里用户和其他机器人的消息，不含这个机器人自己发出的。同样不会让中转去回答没有 @ 到它的消息 |
@@ -48,9 +48,13 @@ https://<自定义主机名>/feishu/<binding_id>/events
 
 仓库里更早的安装说明写过「不要加 `im:message.group_msg`」，图片权限写的是 `im:resource:upload`。那是早期最小集。这次按上面 11 项开通。仍然不要开通 `im:message`。页面上若只有更宽的 `im:message` 而找不到表里的某一项，停下来告诉用户缺的是哪一项，不要用 `im:message` 代替。
 
+开通或改动这 11 项之后，必须重新创建版本并发布。不发布，新权限不会在飞书侧生效。只在权限管理里勾选，不算完成。
+
 群里没有 @ 这个机器人的消息，中转会应答飞书但不会叫醒例程。这份说明不包含「响应群里全部消息」的设置。
 
 ## 步骤
+
+登录飞书开放平台只在用户自己的电脑、自己的浏览器里进行。不要在远程电脑或大家共用的 Bot 电脑上登录飞书账号。Bot 可以按本文说明要点哪里；需要登录时，把页面留给用户在本机打开。不要让 Bot 代收账号、密码或验证码。
 
 1. 打开 [飞书开放平台](https://open.feishu.cn/app)，创建企业自建应用。一个飞书应用只配一条绑定、一个既有 Grok Bot。
 2. 在「凭证与基础信息」记下 App ID。App Secret 只留在页面上，供稍后写入 D1 的 `app_secret`。不要截图。
@@ -64,7 +68,15 @@ https://<自定义主机名>/feishu/<binding_id>/events
 10. 把 App ID、App Secret、Encrypt Key、Verification Token、bot open_id 交给 Cloudflare 说明的「登记一条绑定」。例程的 webhook URL 和两个 Bearer 也要已经齐。登记完成，并且 `/healthz` 里这条绑定是 `configured_unverified`、`blockers` 为空之后，再继续。
 11. 把请求地址保存为 `https://<自定义主机名>/feishu/<binding_id>/events`。主机名必须是第 1 份说明绑上的自定义域名，不要填 `workers.dev`。飞书会发送加密的网址校验。中转应在短时间内只返回 `{ "challenge": "<原值>" }`。后台显示保存成功，这一步才算通过。`live_feishu_verified` 不会因此变成 true。保存失败就停，不要打开真实收发。把健康检查里这条绑定的 `blockers` 告诉用户（那里只有缺哪一类配置的名字，没有密钥）。
 12. 订阅事件 `im.message.receive_v1`。不要为了「群里所有消息」再订一套别的事件。
-13. 权限或可用范围若在首次发布之后又改过，再发布一次版本。不发布，新权限不会在飞书侧生效。
+13. 权限或可用范围若在首次发布之后又改过，必须再创建一次版本并发布。不发布，新权限不会在飞书侧生效。
+
+## 已有飞书应用
+
+应用已经发布、但权限还是更早的较小集合时，对照上面 11 项补齐。入站补群名、按群名发消息和 `feishu_list_chats` 都要已发布的 `im:chat:readonly`。缺了它，列群和按群名发送会因权限失败，入站仍会派发，只是信封里没有 `feishu.chat_name`。
+
+补齐后重新创建版本并发布。只保存权限管理页面不够。不要为了补群名开通 `im:message`。发布停在等待管理员时，停下来告诉用户。
+
+这一步同样只在用户自己的浏览器里登录开放平台。不要在 Bot 所用的远程或共用电脑上登录飞书账号。
 
 ## 人怎样确认能用
 
