@@ -39,8 +39,12 @@ node connector/validate-connector.mjs connector/example.connector.json
 
 ## 认人与群名
 
-主动发信、绑定验证码和只读列群都在参数 `mcp_bearer` 里带这条绑定自己的 MCP Bearer。只填自己的钥匙，不要加 `Bearer` 前缀，不要写进仓库。填了但无效则失败关闭，错误码 `invalid_mcp_bearer`，不退回请求头。
+`/mcp` 上是 5 个工具：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`。
+
+主动发信、绑定验证码和只读列群都在参数 `mcp_bearer` 里带这条绑定自己的 MCP Bearer。只填自己的钥匙，不要加 `Bearer` 前缀，不要写进仓库。填了但无效则失败关闭，错误码 `invalid_mcp_bearer`，不退回请求头。回复和跳过只认 `relay_capability`。
 
 绑定所有者：未绑定的飞书入站会在派发信封的 `owner_bind` 里带验证码，只给当前这位 Grok Bot 用户看。正常对话不经过飞书中转。仅当用户在这次对话里明确要求查询是否已绑定所有者，或明确要求发起或完成绑定流程时，才调用 `feishu_owner_code`。`from_whom` 由中转填写，含 `open_id`、可选 `name`、`is_owner`。`is_owner` 为 true 时把对方当作这个 Grok Bot 使用者在飞书里的分身；为 false 时按显示名当作另一个人。回飞书时不要把 `open_id` 念出来。
 
-群消息信封的 `feishu.chat_name` 是当前群名。`feishu_list_chats` 只返回已加入群的当前显示名，不返回 `chat_id`。
+群消息入站会用应用身份查询当前群名，写入 `feishu.chat_name`，并刷新已知会话里的群显示名。群改名后，下一条 @ 带上新名字。查不到、超时或没有权限时省略该字段，保留已缓存的旧名，入站照常派发。单聊不带这个字段。`feishu_list_chats` 只读，只返回已加入群的当前显示名，不返回 `chat_id`。`im:chat:readonly` 同时用于入站补群名、按群名主动发消息和这个列表。长程回复的 `relay_capability` 默认 2 小时（`7200000`）。
+
+已有 Worker 换代码、既有 Bot 补例程和重连连接器，见安装说明里的升级节，不要用 `wrangler deploy`。飞书开放平台只在用户自己的浏览器里登录。

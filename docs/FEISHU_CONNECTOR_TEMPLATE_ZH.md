@@ -1,4 +1,4 @@
-> 这是试点阶段的配对备忘，不是发给新用户的模板。不要抄里面的 id。安装见 [docs/install](install/01-cloudflare.md)。文中「不要加 `im:message.group_msg`」是早期最小集。当前权限清单是 [飞书机器人说明](install/03-feishu-bot.md) 的 11 项，仍然不要开通 `im:message`。
+> 这是试点阶段的配对备忘，不是发给新用户的模板。不要抄里面的 id。安装见 [docs/install](install/01-cloudflare.md)。当前权限清单是 [飞书机器人说明](install/03-feishu-bot.md) 的 11 项，仍然不要开通 `im:message`。下面的 `scopes` 已与这 11 项对齐。权限变更后必须重新创建版本并发布。
 
 # 飞书连接器配置模板
 
@@ -34,15 +34,21 @@ feishu:
     encrypt: required
   scopes:
     enable:
-      - im:message.p2p_msg:readonly
+      - contact:contact.base:readonly
+      - contact:user.base:readonly
+      - im:chat:readonly
       - im:message.group_at_msg:readonly
-    enable_for_live_reply:
-      - im:message:send_as_bot
-      - im:message.reactions:write_only
-      - im:resource:upload
-    do_not_enable:
       - im:message.group_msg
+      - im:message.group_msg.include_bot:read
+      - im:message.p2p_msg:readonly
+      - im:message.reactions:write_only
+      - im:message:readonly
+      - im:message:send_as_bot
+      - im:resource
+    do_not_enable:
       - im:message
+      - im:chat
+      - im:chat:read
 
 relay:
   # 与 worker/wrangler.toml 的默认值一致。单独开窗之前不要改。
@@ -56,8 +62,14 @@ relay:
 mcp:
   path: /mcp
   bearer_secret_name: RELAY_MCP_HTTP_BEARER
-  tool: feishu_send_reply
-  # 另有 feishu_send_direct。主动发信在参数 mcp_bearer 里带调用方自己的 MCP Bearer；省略才沿用请求头。交叉会话守卫已在代码里。群 @ 临时近期上下文，以及单聊引用回复的 message.replied_to，都尚未部署，见 docs/STAGE_FEISHU_CHAT_ZH.md
+  tools:
+    - feishu_send_reply
+    - feishu_skip_reply
+    - feishu_send_direct
+    - feishu_owner_code
+    - feishu_list_chats
+  # 五个工具。feishu_list_chats 只读，认人用 mcp_bearer，只返回已加入群的显示名，不返回 chat_id。
+  # feishu_send_direct 主动发信在参数 mcp_bearer 里带调用方自己的 MCP Bearer；省略才沿用请求头。交叉会话守卫已在代码里。群 @ 临时近期上下文，以及单聊引用回复的 message.replied_to，都尚未部署，见 docs/STAGE_FEISHU_CHAT_ZH.md
   # 蒋思橙的 Bearer 仍是 RELAY_MCP_HTTP_BEARER。其他绑定的 MCP Bearer 在 binding_settings.mcp_http_bearer，URL 仍是 /mcp。钥匙只放在对应 Bot 自己的记忆或私聊，不要写进仓库。
   # 绑定所有者：未绑定的飞书入站会在派发信封的 owner_bind 里带验证码（只给 Grok Bot 用户看）。show_code 为 true 时把 code 写给用户，不要写入 feishu_send_reply / feishu_send_direct。already_notified 为 true 时不要再展示，也不要调用 feishu_owner_code。正常的 Grok Bot 对话不经过飞书中转，未绑定不要自动调用 feishu_owner_code。仅当用户在这次对话里明确要求查询是否已绑定所有者，或明确要求发起或完成绑定流程时才调用，原样把 code 告诉用户，请对方到这个机器人的飞书单聊只发送这 6 位数字。若返回 still_valid，重复同一组未过期的码。认人同样带 mcp_bearer。更换所有者仍须用户明确要求，才传 replace_owner=true。from_whom 由中转填写，含 open_id、可选 name、is_owner。is_owner 为 true 时把对方当作这个 Grok Bot 使用者在飞书里的分身；为 false 时按显示名当作另一个人，没有名字时也不要当作使用者。回答只用这个人自己的 prior_turns / earlier_summary，不要把其他人的飞书会话编进来。保持这个 Bot 已有的身份、项目职责和记忆，不要因为说话人不是所有者就丢掉项目角色。不要声称看到了 Grok Bot 原生私聊全文，也不要把那份私聊原文当成对同事可说的内容。回飞书时不要把 open_id 念出来。不要自己比对飞书 open_id。见 docs/STAGE_FEISHU_CHAT_ZH.md。
 ```
@@ -72,8 +84,8 @@ mcp:
 | `feishu.bot_open_id` | 对应 `PILOT_FEISHU_BOT_OPEN_ID`。群消息只接受 @ 到这个 open_id。 |
 | `*_secret_name` | 告诉运维要 `wrangler secret put` 哪个名字。文件里不出现值。 |
 | `event_subscription.url` | 飞书「请求地址」。保存时飞书发送加密的 URL 校验。 |
-| `scopes.enable` | 收单聊，以及收群里 @ 机器人的消息。 |
-| `scopes.do_not_enable` | 群全量和发消息。发消息即使权限开了，Worker 默认也不调用飞书发送接口。 |
+| `scopes.enable` | 当前 11 项。`im:chat:readonly` 用于入站补群名、按群名发消息和 `feishu_list_chats`。 |
+| `scopes.do_not_enable` | 更宽的 `im:message`，以及不必为列群改开的 `im:chat`、`im:chat:read`。旧图片权限 `im:resource:upload` 已停用，改用 `im:resource`。 |
 | `relay.*` | 安全默认。`RELAY_FEISHU_EGRESS_LIVE` 保持 false，真实飞书发送保持可关。 |
 
 第二条飞书应用不要复用这一行的 Secret 名字。要新的 binding id、新的一组 Secret 名字，并且仍是「一个应用对一个既有 Bot」。那不是本模板的当前实例。
