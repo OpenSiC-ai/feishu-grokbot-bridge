@@ -3,7 +3,12 @@ import { addThinkingReaction, deleteMessageReaction, type ReactionIdDiagnostic }
 import type { ReplyFormat, ReplyImageInput } from "../feishu/outbound-content";
 import { planOutboundReply } from "../feishu/outbound-content";
 import { lookupContactDisplayNameByOpenId, lookupContactUserByName, usableSpeakerName } from "../feishu/contact-lookup";
-import { lookupJoinedChatByName } from "../feishu/joined-chat-lookup";
+import {
+  listJoinedChatDisplayNames,
+  lookupChatDisplayNameById,
+  lookupJoinedChatByName,
+  usableChatDisplayName,
+} from "../feishu/joined-chat-lookup";
 import { loadDirectReplyContext, loadGroupMentionContext } from "../feishu/group-history";
 import { mergeContactAndJoinedChatLookups } from "./merge-direct-lookups";
 import { sendFeishuComposedDirect } from "../feishu/direct-send";
@@ -131,7 +136,7 @@ export class RelayOrchestrator {
       replyCompleted: false,
     };
     await this.deps.store.putContext(ctx);
-    await this.rememberDirectTarget(binding.bindingId, parsed, now);
+    const chatNamePromise = this.resolveGroupChatName(binding, parsed);
     const egressLive = feishuEgressLive(this.deps.config, this.nowMs());
     await this.rememberReaction(capabilityToken, egressLive ? "pending" : "none");
     if (egressLive) {
@@ -193,6 +198,12 @@ export class RelayOrchestrator {
       ownerNotifyClaim = prepared?.claimedKey;
     }
     const senderName = await senderNamePromise;
+    const chatName = await chatNamePromise;
+    const safeChatName = usableChatDisplayName(chatName.cacheName, parsed.chatId);
+    const named = { ...parsed, chatName: safeChatName };
+    await this.rememberDirectTarget(binding.bindingId, named, now);
+    const envelopeChatName =
+      parsed.chatKind === "group" ? usableChatDisplayName(chatName.envelopeName, parsed.chatId) : undefined;
     const body = buildGrokDispatchBody({
       capabilityToken,
       correlationId,
@@ -207,6 +218,7 @@ export class RelayOrchestrator {
       feishuAppId,
       chatId: parsed.chatId,
       chatKind: parsed.chatKind,
+      chatName: envelopeChatName,
       messageId: parsed.messageId,
       senderOpenId: parsed.senderOpenId,
       tenantKey: parsed.tenantKey,
@@ -253,6 +265,54 @@ export class RelayOrchestrator {
       relayCapability: capabilityToken,
       correlationId,
     };
+  }
+
+  /**
+   * Group inbound: read the current group name with this binding's app.
+   * A live name wins, including after a rename. A miss keeps an event name when one exists.
+   * Neither path blocks dispatch. p2p has no group name.
+   */
+  private async resolveGroupChatName(
+    binding: BindingConfig,
+    parsed: ParsedFeishuMessage
+  ): Promise<{ envelopeName?: string; cacheName?: string }> {
+    if (parsed.chatKind !== "group") return {};
+    if (this.deps.config.masterDryRun) {
+      return { envelopeName: parsed.chatName, cacheName: parsed.chatName };
+    }
+    try {
+      const looked = await lookupChatDisplayNameById(binding, parsed.chatId, {
+        fetchImpl: this.deps.fetchImpl,
+      });
+      if (looked.name) return { envelopeName: looked.name, cacheName: looked.name };
+    } catch {
+      return { envelopeName: parsed.chatName, cacheName: parsed.chatName };
+    }
+    return { envelopeName: parsed.chatName, cacheName: parsed.chatName };
+  }
+
+  /**
+   * Read-only list of current group display names for this binding's Feishu app.
+   * Does not write known targets and does not return chat_id or other raw ids.
+   */
+  async listJoinedChats(bindingId: string): Promise<
+    | { ok: true; chat_names: string[] }
+    | {
+        ok: false;
+        error:
+          | "binding_not_found"
+          | "feishu_chat_list_permission"
+          | "feishu_chat_list_too_large"
+          | "feishu_token_failed"
+          | "feishu_egress_not_configured"
+          | "feishu_api_error";
+      }
+  > {
+    const binding = this.deps.config.bindings.find((item) => item.bindingId === bindingId);
+    if (!binding) return { ok: false, error: "binding_not_found" };
+    const listed = await listJoinedChatDisplayNames(binding, { fetchImpl: this.deps.fetchImpl });
+    if (!listed.ok) return { ok: false, error: listed.error };
+    return { ok: true, chat_names: listed.names };
   }
 
   /**

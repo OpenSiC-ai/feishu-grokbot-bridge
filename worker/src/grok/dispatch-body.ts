@@ -76,6 +76,8 @@ export function buildGrokDispatchBody(args: {
   feishuAppId: string;
   chatId: string;
   chatKind: ChatKind;
+  /** Group display name. Omitted when unknown. Never a raw id. */
+  chatName?: string;
   messageId: string;
   senderOpenId: string;
   tenantKey?: string;
@@ -108,6 +110,7 @@ export function buildGrokDispatchBody(args: {
       app_id: args.feishuAppId,
       chat_id: args.chatId,
       chat_kind: args.chatKind,
+      ...(args.chatName ? { chat_name: args.chatName } : {}),
       message_id: args.messageId,
       sender_open_id: args.senderOpenId,
       tenant_key: args.tenantKey,

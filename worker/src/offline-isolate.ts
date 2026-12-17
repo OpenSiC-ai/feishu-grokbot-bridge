@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { RelayConfig } from "./config";
+import { DEFAULT_CAPABILITY_TTL_MS, type RelayConfig } from "./config";
 import { RelayOrchestrator } from "./relay/orchestrator";
 import { D1RelayStore } from "./store/d1-store";
 import type { ParsedFeishuMessage } from "./types";
@@ -194,7 +194,7 @@ function fixtureConfig(): RelayConfig {
     feishuEgressLive: true,
     mcpHttpBearer: "fixture-mcp-bearer-not-a-secret",
     enablePilotSyntheticIngress: false,
-    capabilityTtlMs: 900000,
+    capabilityTtlMs: DEFAULT_CAPABILITY_TTL_MS,
     dedupTtlMs: 86400000,
     liveUntilMs: 4102444800000,
     bindings: [

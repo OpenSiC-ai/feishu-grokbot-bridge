@@ -4,6 +4,9 @@ import { parseLiveUntil } from "./lib/live-window";
 import type { DirectAllowTarget } from "./relay/direct-target";
 import { appendStoredBindings, readStoredBindings } from "./store/binding-settings";
 
+/** Default relay_capability lifetime. Long tasks were outliving the old 15 minute window. */
+export const DEFAULT_CAPABILITY_TTL_MS = 7_200_000;
+
 const boolFromEnv = (v: string | undefined, defaultValue: boolean): boolean => {
   if (v === undefined || v === "") return defaultValue;
   return v === "1" || v.toLowerCase() === "true" || v.toLowerCase() === "yes";
@@ -75,7 +78,7 @@ export function loadWorkerConfig(env: Env): RelayConfig {
     feishuEgressLive: masterDryRun ? false : boolFromEnv(env.RELAY_FEISHU_EGRESS_LIVE, false),
     mcpHttpBearer: env.RELAY_MCP_HTTP_BEARER,
     enablePilotSyntheticIngress: boolFromEnv(env.ENABLE_PILOT_SYNTHETIC_INGRESS, false),
-    capabilityTtlMs: Number(env.RELAY_CAPABILITY_TTL_MS ?? "900000"),
+    capabilityTtlMs: Number(env.RELAY_CAPABILITY_TTL_MS ?? String(DEFAULT_CAPABILITY_TTL_MS)),
     dedupTtlMs: Number(env.RELAY_DEDUP_TTL_MS ?? "86400000"),
     feishuEncryptKey: cleanEnv(env.PILOT_FEISHU_ENCRYPT_KEY),
     feishuVerificationToken: cleanEnv(env.PILOT_FEISHU_VERIFICATION_TOKEN),

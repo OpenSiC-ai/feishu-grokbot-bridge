@@ -36,3 +36,11 @@ node connector/validate-connector.mjs connector/example.connector.json
 ```
 
 未替换的 `example.connector.json` 应失败，并提到 `unreplaced_placeholder`。这份检查不创建 Worker，也不连接 Cloudflare。
+
+## 认人与群名
+
+主动发信、绑定验证码和只读列群都在参数 `mcp_bearer` 里带这条绑定自己的 MCP Bearer。只填自己的钥匙，不要加 `Bearer` 前缀，不要写进仓库。填了但无效则失败关闭，错误码 `invalid_mcp_bearer`，不退回请求头。
+
+绑定所有者：未绑定的飞书入站会在派发信封的 `owner_bind` 里带验证码，只给当前这位 Grok Bot 用户看。正常对话不经过飞书中转。仅当用户在这次对话里明确要求查询是否已绑定所有者，或明确要求发起或完成绑定流程时，才调用 `feishu_owner_code`。`from_whom` 由中转填写，含 `open_id`、可选 `name`、`is_owner`。`is_owner` 为 true 时把对方当作这个 Grok Bot 使用者在飞书里的分身；为 false 时按显示名当作另一个人。回飞书时不要把 `open_id` 念出来。
+
+群消息信封的 `feishu.chat_name` 是当前群名。`feishu_list_chats` 只返回已加入群的当前显示名，不返回 `chat_id`。

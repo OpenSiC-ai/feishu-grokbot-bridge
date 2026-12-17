@@ -50,7 +50,7 @@ relay:
   RELAY_FEISHU_EGRESS_LIVE: false
   RELAY_GROK_DISPATCH_LIVE: false
   ENABLE_PILOT_SYNTHETIC_INGRESS: false
-  capability_ttl_ms: 900000
+  capability_ttl_ms: 7200000
   dedup_ttl_ms: 86400000
 
 mcp:
