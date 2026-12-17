@@ -4,6 +4,7 @@ import { safeJsonForLog } from "../lib/redact";
 import type { RelayOrchestrator } from "../relay/orchestrator";
 import { FeishuCryptoError, decryptFeishuEncrypt, feishuSignatureHex, timingSafeEqualString } from "./crypto";
 import { parseImMessageReceiveV1 } from "./message-parse";
+import { TASK_UPDATE_EVENT } from "./task-event";
 import { bindingIngressSecrets, describeFeishuIngress } from "./readiness";
 
 const BINDING_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -163,7 +164,7 @@ export async function handleFeishuEventsRequest(args: FeishuIngressArgs): Promis
     token?: unknown;
     challenge?: unknown;
     schema?: unknown;
-    header?: { token?: unknown; app_id?: unknown; event_type?: unknown };
+    header?: { token?: unknown; app_id?: unknown; event_type?: unknown; event_id?: unknown; tenant_key?: unknown };
     event?: unknown;
   };
 
@@ -194,6 +195,30 @@ export async function handleFeishuEventsRequest(args: FeishuIngressArgs): Promis
   }
   if (record.header.app_id !== binding.feishuAppId) {
     return jsonResponse({ error: "app_id_mismatch" }, 401);
+  }
+  if (record.header.event_type === TASK_UPDATE_EVENT) {
+    const orchestrator = args.createOrchestrator();
+    const result = await orchestrator.handleFeishuTaskEvent({
+      feishuAppId: binding.feishuAppId,
+      botOpenId,
+      header: record.header,
+      event: record.event,
+    });
+    console.log(
+      safeJsonForLog({
+        msg: "feishu_ingress",
+        binding_id: binding.bindingId,
+        action: result.action,
+        detail: result.detail,
+      })
+    );
+    if (result.action === "duplicate") return jsonResponse({ ok: true, action: "duplicate" });
+    if (result.action === "failed") return jsonResponse({ ok: false, error: "dispatch_failed" }, 500);
+    if (result.action === "skipped" || result.action === "ignored") {
+      return jsonResponse({ ok: true, action: result.action, detail: result.detail ?? result.action });
+    }
+    if (result.action === "accepted") return jsonResponse({ ok: true, action: "accepted" });
+    return jsonResponse({ ok: true, action: "dispatched", detail: result.detail });
   }
   if (record.header.event_type !== "im.message.receive_v1") {
     return jsonResponse({ ok: true, action: "ignored", detail: "unsupported_event" });

@@ -3,6 +3,7 @@ import type { RelayConfig } from "../config";
 import { resolveDirectSendCaller } from "../http/auth";
 import type { RelayOrchestrator } from "../relay/orchestrator";
 import { forbiddenDirectCallerFields, forbiddenRecipientFields } from "../relay/direct-target";
+import { registerFeishuTaskTools } from "./task-tools";
 
 const FEISHU_SEND_REPLY_INPUT = {
   type: "object" as const,
@@ -224,7 +225,7 @@ export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId:
     "feishu_send_reply",
     {
       description:
-        "把回复发回触发这次运行的飞书会话。只认 relay_capability，不能改传 chat_id、open_id 或 bot_id。text 里的 Markdown 会渲染；https 图片会先上传再显示。飞书唤醒且信封 owner_bind.show_code 为 true 时，验证码只写给当前这位 Grok Bot 用户，不要写入本工具的 text、Markdown、图片说明或卡片。already_notified 为 true 时不要再写验证码。中转会在出站拦截仍含当前验证码的正文，这不能代替你自己不把码写进来。",
+        "把回复发回触发这次运行的飞书会话。只认 relay_capability，不能改传 chat_id、open_id 或 bot_id。text 里的 Markdown 会渲染；https 图片会先上传再显示。若这枚 relay_capability 来自飞书任务（信封 event 为 feishu.task），text 会作为该任务的评论发出，不发聊天消息，也不接受图片。飞书唤醒且信封 owner_bind.show_code 为 true 时，验证码只写给当前这位 Grok Bot 用户，不要写入本工具的 text、Markdown、图片说明或卡片。already_notified 为 true 时不要再写验证码。中转会在出站拦截仍含当前验证码的正文，这不能代替你自己不把码写进来。",
       inputSchema: fromJsonSchema<{
         relay_capability: string;
         text: string;
@@ -251,7 +252,7 @@ export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId:
     "feishu_skip_reply",
     {
       description:
-        "本轮不回复这条飞书入站。只认 relay_capability。中转只摘掉思考中表情，不发任何飞书消息，也不加别的表情。不能传 chat_id、open_id、bot_id、message_id、union_id、user_id 或 receive_id。",
+        "本轮不回复这条飞书入站。只认 relay_capability。聊天入站只摘掉思考中表情，不发任何飞书消息，也不加别的表情。飞书任务入站只核销这枚 capability，不调用表情接口，也不发评论。不能传 chat_id、open_id、bot_id、message_id、union_id、user_id 或 receive_id。",
       inputSchema: fromJsonSchema<{ relay_capability: string }>(FEISHU_SKIP_REPLY_INPUT),
     },
     async (raw) => {
@@ -344,6 +345,7 @@ export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId:
     }
   );
 
+  registerFeishuTaskTools(server, orchestrator, callerBindingId, config);
   return server;
 }
 
