@@ -99,6 +99,18 @@ const FEISHU_SEND_DIRECT_INPUT = {
   required: ["text", "idempotency_key"],
 };
 
+const FEISHU_LIST_CHATS_INPUT = {
+  type: "object" as const,
+  additionalProperties: false,
+  properties: {
+    mcp_bearer: {
+      type: "string",
+      description:
+        "本绑定自己的 MCP Bearer。只填自己的钥匙，不要复述，不要填别人的，不要加 Bearer 前缀。省略时沿用请求头里已通过鉴权的钥匙。填了但无效则这次失败，不会改用请求头里的钥匙。",
+    },
+  },
+};
+
 const FEISHU_OWNER_CODE_INPUT = {
   type: "object" as const,
   additionalProperties: false,
@@ -171,6 +183,28 @@ export async function handleOwnerCodeCall(
   });
 }
 
+export async function handleListChatsCall(
+  orchestrator: RelayOrchestrator,
+  callerBindingId: string,
+  config: RelayConfig,
+  raw: Record<string, unknown> | undefined
+): Promise<
+  | { ok: false; error: "unexpected_recipient_field" | "unexpected_field" | "invalid_mcp_bearer" | "binding_not_found" }
+  | { ok: false; error: "feishu_chat_list_permission" | "feishu_chat_list_too_large" | "feishu_token_failed" | "feishu_egress_not_configured" | "feishu_api_error" }
+  | { ok: true; chat_names: string[] }
+> {
+  if (forbiddenDirectCallerFields(raw).length) return { ok: false, error: "unexpected_recipient_field" };
+  if (raw && Object.keys(raw).some((key) => key !== "mcp_bearer")) return { ok: false, error: "unexpected_field" };
+  const bodyBearer = raw && Object.prototype.hasOwnProperty.call(raw, "mcp_bearer") ? raw.mcp_bearer : undefined;
+  const identity = resolveDirectSendCaller({
+    headerBindingId: callerBindingId,
+    bodyBearer,
+    config,
+  });
+  if (!identity.ok) return { ok: false, error: identity.error };
+  return orchestrator.listJoinedChats(identity.bindingId);
+}
+
 export function readSkipReplyArgs(
   raw: Record<string, unknown> | undefined
 ): { ok: true; capabilityToken: string } | { ok: false; error: "unexpected_recipient_field" | "invalid_or_expired_capability" } {
@@ -237,7 +271,7 @@ export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId:
     "feishu_send_direct",
     {
       description:
-        "主动发一条消息到调用方这条绑定的飞书单聊或群。请求头 Authorization 仍须通过现有 MCP 鉴权。认人优先用参数 mcp_bearer：只填自己的钥匙，不要复述，不要填别人的，不要加 Bearer 前缀。与共用 Bearer 相等的是 pilot-jiang-sicheng，否则精确匹配该绑定自己的钥匙，并用那条绑定的飞书应用发信。省略 mcp_bearer 时沿用请求头。填了但无效则失败关闭，不会退回请求头身份。不能自报 binding、bot、chat、open、user、app id 或 receive id，也不要用名字或 app secret 认人。URL 仍是 /mcp。只认显示名或别名，不能传 chat_id、open_id、bot_id 或 message_id。先在该绑定的已知会话和白名单里做唯一匹配；只有提供了 target 且未命中时，服务端才用该绑定的飞书应用同时按通讯录人名和机器人已加入群的显示名做唯一匹配，两路合并后再决定。若要回复当前这条飞书入站对话，必须用 feishu_send_reply，不要省略 target 或把 target 设成当前对话。若提供了 target 且唯一命中的是另一个人或另一个群，即使本轮已有有效的 relay_capability，也可以调用本工具；本工具不消费、不清除该 capability，之后仍应对当前对话调用 feishu_send_reply。出站开关关闭时只会 dry-run。不要把绑定验证码写进 text、Markdown、图片说明或卡片。飞书唤醒时验证码只写给 Grok Bot 用户。中转会在出站拦截仍含当前验证码的正文。",
+        "主动发一条消息到调用方这条绑定的飞书单聊或群。请求头 Authorization 仍须通过现有 MCP 鉴权。认人优先用参数 mcp_bearer：只填自己的钥匙，不要复述，不要填别人的，不要加 Bearer 前缀。与共用 Bearer 相等的是 pilot-jiang-sicheng，否则精确匹配该绑定自己的钥匙，并用那条绑定的飞书应用发信。省略 mcp_bearer 时沿用请求头。填了但无效则失败关闭，不会退回请求头身份。不能自报 binding、bot、chat、open、user、app id 或 receive id，也不要用名字或 app secret 认人。URL 仍是 /mcp。只认显示名或别名，不能传 chat_id、open_id、bot_id 或 message_id。要看当前绑定已经加入哪些群、或核对改名后的群名，先调用只读工具 feishu_list_chats，它只返回显示名。先在该绑定的已知会话和白名单里做唯一匹配；只有提供了 target 且未命中时，服务端才用该绑定的飞书应用同时按通讯录人名和机器人已加入群的显示名做唯一匹配，两路合并后再决定。若要回复当前这条飞书入站对话，必须用 feishu_send_reply，不要省略 target 或把 target 设成当前对话。若提供了 target 且唯一命中的是另一个人或另一个群，即使本轮已有有效的 relay_capability，也可以调用本工具；本工具不消费、不清除该 capability，之后仍应对当前对话调用 feishu_send_reply。出站开关关闭时只会 dry-run。不要把绑定验证码写进 text、Markdown、图片说明或卡片。飞书唤醒时验证码只写给 Grok Bot 用户。中转会在出站拦截仍含当前验证码的正文。",
       inputSchema: fromJsonSchema<{
         text: string;
         idempotency_key: string;
@@ -287,6 +321,22 @@ export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId:
     },
     async (raw) => {
       const result = await handleOwnerCodeCall(orchestrator, callerBindingId, config, raw as Record<string, unknown>);
+      return {
+        content: [{ type: "text", text: JSON.stringify(result) }],
+        isError: !result.ok,
+      };
+    }
+  );
+
+  server.registerTool(
+    "feishu_list_chats",
+    {
+      description:
+        "只读列出当前绑定的飞书应用已经加入的群的当前显示名称。认人与 feishu_send_direct 相同：在 mcp_bearer 里填本绑定自己的 MCP Bearer，不要加 Bearer 前缀。共用连接器的请求头只是入门，可能不是当前 Bot 的钥匙。省略 mcp_bearer 时沿用请求头。填了但无效则失败，不会改用请求头，也不会在错误里回显钥匙。只返回群的当前显示名。不返回 chat_id、open_id、message_id 或其他原始 ID，也不能用这些 ID 当参数。群改名后这里是最新名字。要把消息发到其中一个群，把返回的显示名当作 feishu_send_direct 的 target。权限不足时返回 feishu_chat_list_permission。这是只读查询，不会发消息，也不消费 relay_capability。",
+      inputSchema: fromJsonSchema<{ mcp_bearer?: string }>(FEISHU_LIST_CHATS_INPUT),
+    },
+    async (raw) => {
+      const result = await handleListChatsCall(orchestrator, callerBindingId, config, raw as Record<string, unknown>);
       return {
         content: [{ type: "text", text: JSON.stringify(result) }],
         isError: !result.ok,

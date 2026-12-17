@@ -5,6 +5,11 @@ import { CHAT_ID_RE, normalizeTargetName, type ResolvedDirectTarget } from "../r
 export const JOINED_CHAT_LOOKUP_MAX_PAGES = 20;
 export const JOINED_CHAT_LOOKUP_MAX_CHATS = 500;
 export const JOINED_CHAT_PAGE_SIZE = 100;
+/** One group-name read on inbound. A miss must not stall delivery. */
+export const CHAT_DISPLAY_NAME_TOKEN_TIMEOUT_MS = 1_500;
+export const CHAT_DISPLAY_NAME_REQUEST_TIMEOUT_MS = 1_500;
+
+const RAW_ID_RE = /^(ou_|oc_|om_|on_|cli_|ud_)[A-Za-z0-9_-]{3,}$/i;
 
 const APP_ID_RE = /^cli_[A-Za-z0-9]{4,64}$/;
 
@@ -29,6 +34,24 @@ export type JoinedChatLookupDeps = {
 
 export function isFeishuJoinedChatListUrl(url: string): boolean {
   return /\/open-apis\/im\/v1\/chats(\?|$)/.test(url);
+}
+
+/** GET /open-apis/im/v1/chats/:chat_id — one group's info, not the joined-chat list. */
+export function isFeishuChatInfoUrl(url: string): boolean {
+  return /\/open-apis\/im\/v1\/chats\/oc_[A-Za-z0-9]{4,64}(\?|$)/.test(url);
+}
+
+/**
+ * A group display name safe to put on feishu.chat_name or return from feishu_list_chats.
+ * Drops blanks, raw Feishu ids, and any string that contains this chat_id.
+ */
+export function usableChatDisplayName(value: string | undefined, chatId?: string): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.normalize("NFC").trim().replace(/\s+/g, " ");
+  if (!trimmed || trimmed.length > 120) return undefined;
+  if (RAW_ID_RE.test(trimmed)) return undefined;
+  if (chatId && (trimmed === chatId || trimmed.includes(chatId))) return undefined;
+  return trimmed;
 }
 
 export async function lookupJoinedChatByName(
@@ -86,6 +109,123 @@ export async function lookupJoinedChatByName(
   }
 
   return { ok: false, error: "feishu_chat_list_too_large" };
+}
+
+export type JoinedChatNameListResult =
+  | { ok: true; names: string[] }
+  | {
+      ok: false;
+      error: Exclude<JoinedChatLookupError, "target_not_found" | "target_ambiguous">;
+    };
+
+/**
+ * Current display names of groups this app has joined.
+ * Same pages, caps, and permission errors as lookupJoinedChatByName.
+ * Names only: chat_id and other raw ids never leave this function.
+ */
+export async function listJoinedChatDisplayNames(
+  binding: BindingConfig,
+  deps: JoinedChatLookupDeps = {}
+): Promise<JoinedChatNameListResult> {
+  const origin = feishuOrigin(binding.feishuDomain);
+  const secret = binding.feishuAppSecret?.trim() ?? "";
+  if (!origin || !APP_ID_RE.test(binding.feishuAppId) || secret.length < 8) {
+    return { ok: false, error: "feishu_egress_not_configured" };
+  }
+
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const token = await fetchTenantToken(fetchImpl, origin, binding.feishuAppId, secret, deps.tokenTimeoutMs ?? 4_000);
+  if (!token.ok) return { ok: false, error: "feishu_token_failed" };
+
+  const names: string[] = [];
+  let pageToken: string | undefined;
+  let seen = 0;
+
+  for (let page = 0; page < JOINED_CHAT_LOOKUP_MAX_PAGES; page += 1) {
+    const query = new URLSearchParams({
+      page_size: String(JOINED_CHAT_PAGE_SIZE),
+      sort_type: "ByCreateTimeAsc",
+    });
+    if (pageToken) query.set("page_token", pageToken);
+    const result = await chatListGet(fetchImpl, origin, token.token, query.toString(), deps.requestTimeoutMs ?? 8_000);
+    if (!result.ok) {
+      const error = result.error;
+      if (error === "target_not_found" || error === "target_ambiguous") {
+        return { ok: false, error: "feishu_api_error" };
+      }
+      return { ok: false, error };
+    }
+
+    for (const item of result.items) {
+      const chat = readJoinedChat(item);
+      if (!chat) continue;
+      seen += 1;
+      if (seen > JOINED_CHAT_LOOKUP_MAX_CHATS) return { ok: false, error: "feishu_chat_list_too_large" };
+      const display = usableChatDisplayName(chat.name, chat.chatId);
+      if (display) names.push(display);
+    }
+
+    if (!result.hasMore) return { ok: true, names };
+    if (!result.pageToken) return { ok: false, error: "feishu_api_error" };
+    pageToken = result.pageToken;
+  }
+
+  return { ok: false, error: "feishu_chat_list_too_large" };
+}
+
+/**
+ * Read one group's current display name by chat_id.
+ * Uses GET /open-apis/im/v1/chats/:chat_id (im:chat:readonly). Does not list every joined chat.
+ * Any miss, permission gap, timeout, or transport failure returns no name. Callers still dispatch.
+ * The result never includes chat_id, owner_id, or the tenant token.
+ */
+export async function lookupChatDisplayNameById(
+  binding: BindingConfig,
+  chatId: string,
+  deps: JoinedChatLookupDeps = {}
+): Promise<{ name?: string }> {
+  try {
+    if (!CHAT_ID_RE.test(chatId)) return {};
+    const origin = feishuOrigin(binding.feishuDomain);
+    const secret = binding.feishuAppSecret?.trim() ?? "";
+    if (!origin || !APP_ID_RE.test(binding.feishuAppId) || secret.length < 8) return {};
+
+    const fetchImpl = deps.fetchImpl ?? fetch;
+    const token = await fetchTenantToken(
+      fetchImpl,
+      origin,
+      binding.feishuAppId,
+      secret,
+      deps.tokenTimeoutMs ?? CHAT_DISPLAY_NAME_TOKEN_TIMEOUT_MS
+    );
+    if (!token.ok) return {};
+
+    const response = await fetchWithTimeout(
+      fetchImpl,
+      `${origin}/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token.token}`,
+          "Content-Type": "application/json; charset=utf-8",
+        },
+      },
+      deps.requestTimeoutMs ?? CHAT_DISPLAY_NAME_REQUEST_TIMEOUT_MS
+    );
+    if (response.status === 401 || response.status === 403 || response.status === 429) return {};
+    let payload: { code?: unknown; data?: unknown };
+    try {
+      payload = (await response.json()) as { code?: unknown; data?: unknown };
+    } catch {
+      return {};
+    }
+    if (isChatListPermissionCode(payload.code) || payload.code !== 0) return {};
+    const data = (payload.data ?? {}) as { name?: unknown };
+    const name = usableChatDisplayName(typeof data.name === "string" ? data.name : undefined, chatId);
+    return name ? { name } : {};
+  } catch {
+    return {};
+  }
 }
 
 async function chatListGet(

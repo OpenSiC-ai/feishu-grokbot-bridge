@@ -36,7 +36,7 @@ https://<自定义主机名>/feishu/<binding_id>/events
 | --- | --- |
 | `contact:contact.base:readonly` | 按姓名找人时读取通讯录范围 |
 | `contact:user.base:readonly` | 读取用户姓名 |
-| `im:chat:readonly` | 按群名查找这个机器人已经加入的群 |
+| `im:chat:readonly` | 按群名查找这个机器人已经加入的群，入站时读取当前群名，以及列出已加入群的显示名 |
 | `im:message.group_at_msg:readonly` | 接收群里 @ 机器人的消息 |
 | `im:message.group_msg` | 读取群里的用户消息，供 @ 本机器人之后带上近期上下文。飞书也会因此推送群消息事件；没有 @ 到本机器人的事件，中转应答后丢弃，不叫醒例程 |
 | `im:message.group_msg.include_bot:read` | 接收群里用户和其他机器人的消息，不含这个机器人自己发出的。同样不会让中转去回答没有 @ 到它的消息 |

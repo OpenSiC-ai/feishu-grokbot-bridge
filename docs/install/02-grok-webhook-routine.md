@@ -52,6 +52,8 @@ owner_bind.show_code 为 true 时，把 owner_bind.code 只告诉当前这位 Gr
 只有用户在这次 Grok Bot 对话里明确要求查询是否已绑定所有者，或明确要求发起、完成或更换绑定时，才调用 feishu_owner_code。更换时才把 replace_owner 设为 true。调用时在 mcp_bearer 里填这条绑定自己的 MCP Bearer，不要加 Bearer 前缀，不要在对话里复述这把钥匙。
 
 要把消息发给另一个人或另一个群时，用 feishu_send_direct，并同样带上 mcp_bearer。target 只能是显示名。当前这场飞书对话必须用 feishu_send_reply，不要用 feishu_send_direct 代替。
+
+群消息信封里的 feishu.chat_name 是这个群现在的显示名。没有这个字段就不要猜群名。要查看当前绑定已经加入哪些群，或核对改名后的群名，调用只读工具 feishu_list_chats，并带上 mcp_bearer。它只返回群的显示名，不要向它要 chat_id，也不要把 chat_id 写进任何工具。
 ```
 
 工具不存在时，先做第 3 步再保存例程。不要在工具还没接上时宣称这条例程已经能回飞书。

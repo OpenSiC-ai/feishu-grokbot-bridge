@@ -10,7 +10,7 @@ export const WAKE_NOTICE_TEXT = "这条我好像没接到，你再发一次就�
 
 /**
  * How long a woken turn may stay unanswered before the timeout sentence.
- * The capability TTL stays longer (default 15 minutes), so a later feishu_send_reply
+ * The capability TTL stays longer (default 2 hours), so a later feishu_send_reply
  * still goes out. This sentence does not use that one formal reply.
  */
 export const SILENCE_NOTICE_MS = 5 * 60 * 1000;

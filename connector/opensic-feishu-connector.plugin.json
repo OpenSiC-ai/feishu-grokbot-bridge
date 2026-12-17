@@ -22,6 +22,7 @@
     "tool": "feishu_send_reply",
     "inputs": ["relay_capability", "text"],
     "owner_tool": "feishu_owner_code",
+    "list_tool": "feishu_list_chats",
     "owner_inputs": ["mcp_bearer", "replace_owner"],
     "skip_tool": "feishu_skip_reply",
     "skip_inputs": ["relay_capability"],

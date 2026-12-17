@@ -100,6 +100,11 @@ export type GrokWebhookDispatchBody = {
     app_id: string;
     chat_id: string;
     chat_kind: ChatKind;
+    /**
+     * Current group display name. Present on group inbound when the relay could read it.
+     * Never a chat_id. Omitted for p2p and when the name lookup fails.
+     */
+    chat_name?: string;
     message_id: string;
     sender_open_id: string;
     tenant_key?: string;
