@@ -44,6 +44,15 @@ export type RelayContext = {
   reactionState?: "none" | "pending" | "added" | "failed" | "uncertain" | "cleared";
   /** Short public reason. Never a token. */
   reactionError?: string;
+  /**
+   * chat: a Feishu IM wake. Omitted on rows written before task routing.
+   * task: reply posts a task comment. chat_kind is stored as "task" and chat_id is task:<guid>.
+   */
+  relayKind?: "chat" | "task";
+  /** Present when relayKind is task. Not an open_id. */
+  taskGuid?: string;
+  /** HTTPS Feishu or Lark task link, when the task payload included one. */
+  taskUrl?: string;
 };
 
 /**
@@ -72,6 +81,29 @@ export type FromWhom = {
    * False when nobody is bound yet, or the sender is someone else. Chat still proceeds.
    */
   is_owner: boolean;
+};
+
+export type GrokTaskDispatchBody = {
+  relay_capability: string;
+  correlation_id: string;
+  relay_version: "0.1";
+  event: "feishu.task";
+  skip_if_no_reply: string;
+  binding_id: string;
+  grok_bot_id?: string;
+  from_whom: FromWhom;
+  owner_bind?: OwnerBindDispatch;
+  feishu: {
+    app_id: string;
+    tenant_key?: string;
+    task_guid: string;
+    task_event_types: string[];
+    task_summary?: string;
+    task_url?: string;
+  };
+  message: {
+    text: string;
+  };
 };
 
 export type GrokWebhookDispatchBody = {

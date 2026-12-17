@@ -30,7 +30,7 @@ https://<自定义主机名>/feishu/<binding_id>/events
 
 ## 权限
 
-在权限管理里开通下面 11 项，然后随版本发布。不要再开通更宽的 `im:message`。
+在权限管理里开通下面 14 项，然后随版本发布。不要再开通更宽的 `im:message`。不要订阅租户级任务事件 `task.task.update_tenant_v1`。
 
 | 权限 | 用途 |
 | --- | --- |
@@ -45,10 +45,13 @@ https://<自定义主机名>/feishu/<binding_id>/events
 | `im:message:readonly` | 读取被回复的那条消息 |
 | `im:message:send_as_bot` | 以机器人身份发消息 |
 | `im:resource` | 上传图片或文件并在回复里显示。飞书已不再接受旧权限 `im:resource:upload`，不要改开 `im:message` |
+| `task:task:write` | 注册任务智能体，读写、更新、完成任务，并写执行步骤。`write` 不能代替下面的 `read` |
+| `task:task:read` | 订阅 `task.task.update_user_access_v2`，以及调用任务订阅接口。必须单独开通 |
+| `task:comment:write` | 发任务评论，并列出评论 |
 
-仓库里更早的安装说明写过「不要加 `im:message.group_msg`」，图片权限写的是 `im:resource:upload`。那是早期最小集。这次按上面 11 项开通。仍然不要开通 `im:message`。页面上若只有更宽的 `im:message` 而找不到表里的某一项，停下来告诉用户缺的是哪一项，不要用 `im:message` 代替。
+仓库里更早的安装说明写过「不要加 `im:message.group_msg`」，图片权限写的是 `im:resource:upload`，权限数也曾写成 11 项。那是更早的集合。这次按上面 14 项开通。仍然不要开通 `im:message`，也不要订 `task.task.update_tenant_v1`。页面上若只有更宽的 `im:message` 而找不到表里的某一项，停下来告诉用户缺的是哪一项，不要用 `im:message` 代替。
 
-开通或改动这 11 项之后，必须重新创建版本并发布。不发布，新权限不会在飞书侧生效。只在权限管理里勾选，不算完成。
+开通或改动这 14 项之后，必须重新创建版本并发布。不发布，新权限不会在飞书侧生效。只在权限管理里勾选，不算完成。
 
 群里没有 @ 这个机器人的消息，中转会应答飞书但不会叫醒例程。这份说明不包含「响应群里全部消息」的设置。
 
@@ -59,7 +62,7 @@ https://<自定义主机名>/feishu/<binding_id>/events
 1. 打开 [飞书开放平台](https://open.feishu.cn/app)，创建企业自建应用。一个飞书应用只配一条绑定、一个既有 Grok Bot。
 2. 在「凭证与基础信息」记下 App ID。App Secret 只留在页面上，供稍后写入 D1 的 `app_secret`。不要截图。
 3. 在应用能力里打开机器人。
-4. 按上一节开通那 11 项权限。不要开通 `im:message`。
+4. 按上一节开通那 14 项权限。不要开通 `im:message`。不要开通 `task.task.update_tenant_v1`。
 5. 打开「事件与回调」，订阅方式选「将事件发送至开发者服务器」。不要选长连接，这份中转没有飞书长连接。
 6. 在加密策略里生成 Encrypt Key 和 Verification Token。先不要填请求地址，先不要保存 URL。
 7. 设置可用范围：选上需要和这个机器人说话的人。范围是空的，就没有人能把消息发给它。这是飞书应用自己的可用范围，不是另外做一个多用户设置界面。
@@ -67,14 +70,17 @@ https://<自定义主机名>/feishu/<binding_id>/events
 9. 发布成功之后取机器人 open_id。用 App ID 和 App Secret 向 `POST https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal` 换 `tenant_access_token`，再 `GET https://open.feishu.cn/open-apis/bot/v3/info`，头是 `Authorization: Bearer <tenant_access_token>`。读取 `bot.open_id`。token 和 App Secret 不要写进日志。没有这次发布，就还没有可查询的机器人 open_id。接口失败就停，不要编一个 `ou_`。
 10. 把 App ID、App Secret、Encrypt Key、Verification Token、bot open_id 交给 Cloudflare 说明的「登记一条绑定」。例程的 webhook URL 和两个 Bearer 也要已经齐。登记完成，并且 `/healthz` 里这条绑定是 `configured_unverified`、`blockers` 为空之后，再继续。
 11. 把请求地址保存为 `https://<自定义主机名>/feishu/<binding_id>/events`。主机名必须是第 1 份说明绑上的自定义域名，不要填 `workers.dev`。飞书会发送加密的网址校验。中转应在短时间内只返回 `{ "challenge": "<原值>" }`。后台显示保存成功，这一步才算通过。`live_feishu_verified` 不会因此变成 true。保存失败就停，不要打开真实收发。把健康检查里这条绑定的 `blockers` 告诉用户（那里只有缺哪一类配置的名字，没有密钥）。
-12. 订阅事件 `im.message.receive_v1`。不要为了「群里所有消息」再订一套别的事件。
+12. 订阅事件 `im.message.receive_v1` 和 `task.task.update_user_access_v2`。两个事件使用上面同一个请求地址。不要改成长连接。不要为了「群里所有消息」再订一套别的事件。不要订阅 `task.task.update_tenant_v1`。
 13. 权限或可用范围若在首次发布之后又改过，必须再创建一次版本并发布。不发布，新权限不会在飞书侧生效。
+14. 版本已经发布、真实收发开关按 Cloudflare 说明打开之后，让对应的 Grok Bot 调用一次 `feishu_task_setup`。它会注册任务智能体并订阅任务变更。重复调用是安全的。出站还关着时这一步会失败，不要把它当成权限没配好。
 
 ## 已有飞书应用
 
-应用已经发布、但权限还是更早的较小集合时，对照上面 11 项补齐。入站补群名、按群名发消息和 `feishu_list_chats` 都要已发布的 `im:chat:readonly`。缺了它，列群和按群名发送会因权限失败，入站仍会派发，只是信封里没有 `feishu.chat_name`。
+应用已经发布、但权限还是更早的较小集合时，对照上面 14 项补齐。入站补群名、按群名发消息和 `feishu_list_chats` 都要已发布的 `im:chat:readonly`。缺了它，列群和按群名发送会因权限失败，入站仍会派发，只是信封里没有 `feishu.chat_name`。飞书任务还要已发布的 `task:task:write`、`task:task:read`、`task:comment:write`。`task:task:write` 不能代替 `task:task:read`。
 
-补齐后重新创建版本并发布。只保存权限管理页面不够。不要为了补群名开通 `im:message`。发布停在等待管理员时，停下来告诉用户。
+事件订阅补上 `task.task.update_user_access_v2`，请求地址仍是原来的 `/feishu/<binding_id>/events`。不要改成长连接，不要订阅 `task.task.update_tenant_v1`。
+
+补齐后重新创建版本并发布。只保存权限管理页面不够。不要为了补群名或任务开通 `im:message`。发布停在等待管理员时，停下来告诉用户。发布完成并且出站已经打开后，让这个应用对应的 Bot 调用一次 `feishu_task_setup`。这次升级不改 D1，也不需要迁移。
 
 这一步同样只在用户自己的浏览器里登录开放平台。不要在 Bot 所用的远程或共用电脑上登录飞书账号。
 

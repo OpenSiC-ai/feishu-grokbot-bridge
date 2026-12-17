@@ -245,6 +245,7 @@ export class MemoryRelayStore implements RelayStore {
     for (const ctx of this.capabilities.values()) {
       if (
         ctx.bindingId === bindingId &&
+        ctx.relayKind !== "task" &&
         !ctx.replyCompleted &&
         (ctx.turnOutcome ?? "open") === "open" &&
         ctx.expiresAtMs > nowMs

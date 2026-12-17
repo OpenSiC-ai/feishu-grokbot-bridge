@@ -1,6 +1,6 @@
 import type { BindingConfig } from "../config";
 import type { LiveUntilMs } from "../lib/live-window";
-import type { GrokWebhookDispatchBody } from "../types";
+import type { GrokTaskDispatchBody, GrokWebhookDispatchBody } from "../types";
 
 export type WebhookDispatchResult = {
   ok: boolean;
@@ -19,7 +19,7 @@ export type WebhookDispatchDeps = {
 
 export async function dispatchGrokRoutineWebhook(
   binding: BindingConfig,
-  payload: GrokWebhookDispatchBody,
+  payload: GrokWebhookDispatchBody | GrokTaskDispatchBody,
   deps: WebhookDispatchDeps
 ): Promise<WebhookDispatchResult> {
   if (!deps.dispatchLive) {

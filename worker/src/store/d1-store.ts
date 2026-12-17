@@ -1,3 +1,4 @@
+import { capabilityRouteFromStoredChat } from "../feishu/task-event";
 import { directHourBucket } from "../lib/id";
 import type { KnownDirectTarget, OpenInboundConversation } from "../relay/direct-target";
 import { NOTICE_CLAIM_MS, SILENCE_NOTICE_MS } from "../relay/status-notice";
@@ -14,6 +15,7 @@ import {
 } from "./relay-store";
 
 function rowToContext(row: Record<string, unknown>): RelayContext {
+  const route = capabilityRouteFromStoredChat(row.chat_kind, row.chat_id, row.root_id);
   return {
     capabilityToken: String(row.capability_token),
     correlationId: row.correlation_id ? String(row.correlation_id) : undefined,
@@ -21,7 +23,10 @@ function rowToContext(row: Record<string, unknown>): RelayContext {
     feishuAppId: String(row.feishu_app_id),
     grokBotId: row.grok_bot_id ? String(row.grok_bot_id) : undefined,
     chatId: String(row.chat_id),
-    chatKind: row.chat_kind === "p2p" ? "p2p" : "group",
+    chatKind: route.chatKind,
+    relayKind: route.relayKind,
+    taskGuid: route.taskGuid,
+    taskUrl: route.taskUrl,
     messageId: String(row.message_id),
     rootId: row.root_id ? String(row.root_id) : undefined,
     parentId: row.parent_id ? String(row.parent_id) : undefined,
@@ -88,7 +93,7 @@ export class D1RelayStore implements RelayStore {
         ctx.feishuAppId,
         ctx.grokBotId ?? null,
         ctx.chatId,
-        ctx.chatKind,
+        ctx.relayKind === "task" ? "task" : ctx.chatKind,
         ctx.messageId,
         ctx.rootId ?? null,
         ctx.parentId ?? null,
@@ -455,7 +460,8 @@ export class D1RelayStore implements RelayStore {
     const result = await this.db
       .prepare(
         `SELECT chat_id, chat_kind, sender_open_id FROM capabilities
-         WHERE binding_id = ? AND reply_completed = 0 AND turn_outcome = 'open' AND expires_at_ms > ?`
+         WHERE binding_id = ? AND reply_completed = 0 AND turn_outcome = 'open' AND expires_at_ms > ?
+           AND chat_kind IN ('p2p', 'group')`
       )
       .bind(bindingId, nowMs)
       .all();

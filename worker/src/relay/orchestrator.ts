@@ -4,6 +4,26 @@ import type { ReplyFormat, ReplyImageInput } from "../feishu/outbound-content";
 import { planOutboundReply } from "../feishu/outbound-content";
 import { lookupContactDisplayNameByOpenId, lookupContactUserByName, usableSpeakerName } from "../feishu/contact-lookup";
 import {
+  isCommentId,
+  isTaskGuid,
+  openFeishuTaskSession,
+  type FeishuTaskDetail,
+  type FeishuTaskSession,
+  type TaskComment,
+  type TaskStepInput,
+} from "../feishu/task-api";
+import {
+  appIsTaskMember,
+  buildTaskMessageText,
+  commentIsFromApp,
+  isTaskCapability,
+  parseTaskUpdateEvent,
+  selectTaskActor,
+  shouldIgnoreSelfEcho,
+  taskCapabilityChatId,
+  type ParsedTaskEvent,
+} from "../feishu/task-event";
+import {
   listJoinedChatDisplayNames,
   lookupChatDisplayNameById,
   lookupJoinedChatByName,
@@ -13,7 +33,7 @@ import { loadDirectReplyContext, loadGroupMentionContext } from "../feishu/group
 import { mergeContactAndJoinedChatLookups } from "./merge-direct-lookups";
 import { sendFeishuComposedDirect } from "../feishu/direct-send";
 import { sendFeishuComposedReply, sendFeishuTextReply } from "../feishu/reply";
-import { buildGrokDispatchBody } from "../grok/dispatch-body";
+import { buildGrokDispatchBody, buildGrokTaskDispatchBody } from "../grok/dispatch-body";
 import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
 import {
   containsOpenOwnerCode,
@@ -265,6 +285,218 @@ export class RelayOrchestrator {
       relayCapability: capabilityToken,
       correlationId,
     };
+  }
+
+  /**
+   * Task events share the IM webhook. Dedup is the event id.
+   * Member checks and the Grok POST run after the HTTP 200 when defer is set.
+   */
+  async handleFeishuTaskEvent(args: {
+    feishuAppId: string;
+    botOpenId: string;
+    header: unknown;
+    event: unknown;
+  }): Promise<{
+    action: "accepted" | "dispatched" | "duplicate" | "ignored" | "skipped" | "failed";
+    detail?: string;
+  }> {
+    const binding = this.bindingForApp(args.feishuAppId);
+    if (!binding) return { action: "skipped", detail: "unknown_feishu_app" };
+    const parsed = parseTaskUpdateEvent(args.header, args.event);
+    if (!parsed.ok) {
+      if (parsed.eventId) {
+        const fresh = await this.deps.store.markInboundOnce(
+          taskEventDedupKey(args.feishuAppId, parsed.eventId),
+          this.deps.config.dedupTtlMs,
+          this.nowMs()
+        );
+        if (!fresh) return { action: "duplicate" };
+      }
+      this.logTask(binding.bindingId, "ignored", parsed.reason);
+      return { action: "ignored", detail: parsed.reason };
+    }
+    const dedupKey = taskEventDedupKey(args.feishuAppId, parsed.eventId);
+    if (!(await this.deps.store.markInboundOnce(dedupKey, this.deps.config.dedupTtlMs, this.nowMs()))) {
+      return { action: "duplicate" };
+    }
+    const prior = await this.deps.store.getDispatch(taskEventDispatchKey(args.feishuAppId, parsed.eventId));
+    if (prior?.status === "accepted") return { action: "duplicate" };
+
+    if (parsed.classification.deleted) {
+      this.logTask(binding.bindingId, "ignored", "task_deleted");
+      return { action: "ignored", detail: "task_deleted" };
+    }
+    if (parsed.classification.onlyLifecycle) {
+      this.logTask(binding.bindingId, "ignored", "task_agent_lifecycle");
+      return { action: "ignored", detail: "task_agent_lifecycle" };
+    }
+    if (!feishuEgressLive(this.deps.config, this.nowMs())) {
+      await this.deps.store.releaseInboundDedup(dedupKey);
+      const detail = this.deps.config.masterDryRun ? "dry_run" : "task_detail_unavailable";
+      this.logTask(binding.bindingId, "skipped", detail);
+      return { action: "skipped", detail };
+    }
+
+    const run = this.processFeishuTaskEvent({
+      binding,
+      botOpenId: args.botOpenId,
+      parsed,
+      dedupKey,
+    }).catch(() => {
+      this.logTask(binding.bindingId, "failed", "task_process_failed");
+      return { action: "failed" as const, detail: "task_process_failed" };
+    });
+    if (this.deps.defer) {
+      this.deps.defer(run);
+      return { action: "accepted" };
+    }
+    return await run;
+  }
+
+  private async processFeishuTaskEvent(args: {
+    binding: BindingConfig;
+    botOpenId: string;
+    parsed: Extract<ParsedTaskEvent, { ok: true }>;
+    dedupKey: string;
+  }): Promise<{ action: "dispatched" | "ignored" | "skipped" | "failed"; detail?: string }> {
+    const { binding, parsed } = args;
+    const opened = openFeishuTaskSession(binding, { fetchImpl: this.deps.fetchImpl });
+    if (!opened.ok) {
+      await this.deps.store.releaseInboundDedup(args.dedupKey);
+      this.logTask(binding.bindingId, "skipped", opened.error);
+      return { action: "skipped", detail: opened.error };
+    }
+    const task = await opened.session.getTask(parsed.taskGuid);
+    if (!task.ok) {
+      await this.deps.store.releaseInboundDedup(args.dedupKey);
+      this.logTask(binding.bindingId, "skipped", "task_detail_unavailable");
+      return { action: "skipped", detail: "task_detail_unavailable" };
+    }
+    if (!appIsTaskMember(task.task.members, binding.feishuAppId, args.botOpenId)) {
+      this.logTask(binding.bindingId, "ignored", "not_member");
+      return { action: "ignored", detail: "not_member" };
+    }
+    const comments = await opened.session.listComments(parsed.taskGuid, 20);
+    if (
+      shouldIgnoreSelfEcho({
+        otherChanges: parsed.classification.otherChanges,
+        commentEvents: parsed.classification.commentEvents,
+        commentsOk: comments.ok,
+        comments: comments.ok ? comments.comments : [],
+        appId: binding.feishuAppId,
+        botOpenId: args.botOpenId,
+      })
+    ) {
+      this.logTask(binding.bindingId, "ignored", "self_comment");
+      return { action: "ignored", detail: "self_comment" };
+    }
+    const actor = selectTaskActor({
+      task: task.task,
+      comments: comments.ok ? comments.comments : undefined,
+      commentEvent: parsed.classification.commentEvents.length > 0,
+      appId: binding.feishuAppId,
+      botOpenId: args.botOpenId,
+    });
+    if (!actor) {
+      this.logTask(binding.bindingId, "ignored", "task_actor_unknown");
+      return { action: "ignored", detail: "task_actor_unknown" };
+    }
+    const senderName =
+      actor.name ??
+      (await this.lookupTaskActorName(binding, actor.openId));
+    const ownerOpenId = await this.deps.store.getBindingOwner(binding.bindingId);
+    let ownerBind: OwnerBindDispatch | undefined;
+    let ownerNotifyClaim: string | undefined;
+    if (!ownerOpenId) {
+      const prepared = await this.prepareUnboundOwnerPrompt(binding.bindingId);
+      ownerBind = prepared?.prompt;
+      ownerNotifyClaim = prepared?.claimedKey;
+    }
+    const text = buildTaskMessageText({
+      summary: task.task.summary,
+      description: task.task.description,
+      completed: task.task.completed,
+      agentTaskStatus: task.task.agentTaskStatus,
+      agentTaskProgress: task.task.agentTaskProgress,
+      start: task.task.start,
+      due: task.task.due,
+      url: task.task.url,
+      eventTypes: parsed.classification.shownTypes,
+      comments: comments.ok ? comments.comments : [],
+      commentsOk: comments.ok,
+      appId: binding.feishuAppId,
+      botOpenId: args.botOpenId,
+    });
+    const now = this.nowMs();
+    const capabilityToken = newCapabilityToken();
+    const correlationId = newCorrelationId();
+    await this.deps.store.putContext({
+      capabilityToken,
+      correlationId,
+      bindingId: binding.bindingId,
+      feishuAppId: binding.feishuAppId,
+      grokBotId: binding.grokBotId,
+      chatId: taskCapabilityChatId(parsed.taskGuid),
+      chatKind: "p2p",
+      relayKind: "task",
+      taskGuid: parsed.taskGuid,
+      taskUrl: task.task.url,
+      messageId: parsed.eventId,
+      rootId: task.task.url,
+      senderOpenId: actor.openId,
+      tenantKey: parsed.tenantKey,
+      userText: text,
+      createdAtMs: now,
+      expiresAtMs: now + this.deps.config.capabilityTtlMs,
+      mentionedBot: false,
+      replyCompleted: false,
+      reactionState: "none",
+    });
+    const body = buildGrokTaskDispatchBody({
+      capabilityToken,
+      correlationId,
+      bindingId: binding.bindingId,
+      grokBotId: binding.grokBotId,
+      fromWhom: {
+        openId: actor.openId,
+        ...(senderName ? { name: senderName } : {}),
+        isOwner: Boolean(ownerOpenId) && ownerOpenId === actor.openId,
+      },
+      ownerBind,
+      feishuAppId: binding.feishuAppId,
+      tenantKey: parsed.tenantKey,
+      taskGuid: parsed.taskGuid,
+      taskEventTypes: parsed.classification.shownTypes,
+      taskSummary: task.task.summary || undefined,
+      taskUrl: task.task.url,
+      text,
+    });
+    const dispatch = await dispatchGrokRoutineWebhook(binding, body, {
+      dispatchLive: grokDispatchLive(this.deps.config, this.nowMs()),
+      liveUntilMs: this.deps.config.liveUntilMs,
+      nowMs: () => this.nowMs(),
+      fetchImpl: this.deps.fetchImpl,
+    });
+    const whKey = taskEventDispatchKey(binding.feishuAppId, parsed.eventId);
+    await this.deps.store.recordDispatch({
+      idempotencyKey: whKey,
+      status: dispatch.ok ? "accepted" : "failed",
+      httpStatus: dispatch.httpStatus,
+      atMs: now,
+    });
+    if (!dispatch.ok) {
+      if (ownerNotifyClaim) await this.deps.store.releaseInboundDedup(ownerNotifyClaim);
+      await this.deps.store.deleteContext(capabilityToken);
+      await this.deps.store.releaseInboundDedup(args.dedupKey);
+      this.logTask(binding.bindingId, "failed", "dispatch_failed");
+      return { action: "failed", detail: dispatch.error ?? "dispatch_failed" };
+    }
+    if (ownerNotifyClaim && !grokDispatchLive(this.deps.config, this.nowMs())) {
+      await this.deps.store.releaseInboundDedup(ownerNotifyClaim);
+    }
+    const detail = grokDispatchLive(this.deps.config, now) ? `http_${dispatch.httpStatus}` : "grok_dispatch_suppressed";
+    this.logTask(binding.bindingId, "dispatched", detail);
+    return { action: "dispatched", detail };
   }
 
   /**
@@ -642,6 +874,7 @@ export class RelayOrchestrator {
     const binding = this.deps.config.bindings.find((b) => b.bindingId === ctx.bindingId);
     if (!binding) return { ok: false, error: "binding_not_found" };
     if (binding.feishuAppId !== ctx.feishuAppId) return { ok: false, error: "tenant_mismatch" };
+    if (isTaskCapability(ctx)) return this.completeTaskCapabilityReply(ctx, binding, args, now);
     if ((ctx.turnOutcome ?? "open") === "silent") {
       await this.clearThinkingReaction(binding, args.capabilityToken);
       return { ok: false, error: "turn_declined" };
@@ -921,6 +1154,7 @@ export class RelayOrchestrator {
     const binding = this.deps.config.bindings.find((item) => item.bindingId === ctx.bindingId);
     if (!binding) return { ok: false, error: "binding_not_found" };
     if (binding.feishuAppId !== ctx.feishuAppId) return { ok: false, error: "tenant_mismatch" };
+    if (isTaskCapability(ctx)) return this.declineTaskCapability(ctx, args.capabilityToken, now);
 
     const outbound = await this.deps.store.getOutbound(outboundDedupKey(args.capabilityToken));
     if (ctx.replyCompleted || outbound?.status === "sent" || outbound?.status === "dry_run") {
@@ -1020,6 +1254,302 @@ export class RelayOrchestrator {
       await this.deps.store.settleNotice(capabilityToken, "none").catch(() => undefined);
       this.logReaction("notice_failed", "store_error");
     }
+  }
+
+  private async completeTaskCapabilityReply(
+    ctx: RelayContext,
+    binding: BindingConfig,
+    args: { capabilityToken: string; text: string; images?: ReplyImageInput[] },
+    now: number
+  ): Promise<{
+    ok: boolean;
+    duplicate?: boolean;
+    dryRun?: boolean;
+    suppressed?: string;
+    error?: string;
+    owner_code_removed?: boolean;
+  }> {
+    if (!ctx.taskGuid) return { ok: false, error: "feishu_task_target_invalid" };
+    if ((ctx.turnOutcome ?? "open") === "silent") return { ok: false, error: "turn_declined" };
+    if (ctx.replyCompleted) return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
+    if (hasReplyImages(args.images)) return { ok: false, error: "feishu_task_images_unsupported" };
+
+    const openCode = await this.currentOpenOwnerCode(ctx.bindingId);
+    const guarded = this.guardOutbound(args.text, undefined, openCode);
+    if (!guarded.ok) return { ok: false, error: guarded.error };
+    if (!guarded.text) return { ok: false, error: guarded.removed ? "owner_code_blocked" : "empty_text" };
+    if ([...guarded.text].length > 3000) return { ok: false, error: "text_too_long" };
+
+    const outKey = outboundDedupKey(args.capabilityToken);
+    const claim = await this.deps.store.tryClaimOutbound({
+      idempotencyKey: outKey,
+      capabilityToken: args.capabilityToken,
+      status: "pending",
+      atMs: now,
+    });
+    if (claim === "capability_consumed" || claim === "duplicate") {
+      return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
+    }
+    if (claim === "unknown_outcome") return { ok: false, duplicate: true, error: "feishu_reply_unknown" };
+    if (claim === "in_flight") return { ok: false, error: "reply_in_flight" };
+
+    if (!feishuEgressLive(this.deps.config, this.nowMs())) {
+      await this.deps.store.markReplyCompleted(args.capabilityToken, now);
+      await this.deps.store.recordOutbound({
+        idempotencyKey: outKey,
+        capabilityToken: args.capabilityToken,
+        status: "dry_run",
+        atMs: now,
+      });
+      return {
+        ok: true,
+        dryRun: true,
+        suppressed: "feishu_egress_disabled",
+        ...(guarded.removed ? { owner_code_removed: true } : {}),
+      };
+    }
+    const opened = openFeishuTaskSession(binding, { fetchImpl: this.deps.fetchImpl });
+    if (!opened.ok) {
+      await this.deps.store.recordOutbound({
+        idempotencyKey: outKey,
+        capabilityToken: args.capabilityToken,
+        status: "failed",
+        atMs: now,
+      });
+      return { ok: false, error: opened.error };
+    }
+    const sent = await opened.session.createComment({ taskGuid: ctx.taskGuid, content: guarded.text });
+    if (!sent.ok) {
+      await this.deps.store.recordOutbound({
+        idempotencyKey: outKey,
+        capabilityToken: args.capabilityToken,
+        status: sent.error === "feishu_reply_unknown" ? "unknown" : "failed",
+        atMs: now,
+      });
+      return { ok: false, error: sent.error };
+    }
+    await this.deps.store.markReplyCompleted(args.capabilityToken, now);
+    await this.deps.store.recordOutbound({
+      idempotencyKey: outKey,
+      capabilityToken: args.capabilityToken,
+      status: "sent",
+      atMs: now,
+    });
+    return { ok: true, dryRun: false, ...(guarded.removed ? { owner_code_removed: true } : {}) };
+  }
+
+  private async declineTaskCapability(
+    ctx: RelayContext,
+    capabilityToken: string,
+    now: number
+  ): Promise<{ ok: boolean; duplicate?: boolean; dryRun?: boolean; error?: string }> {
+    const outbound = await this.deps.store.getOutbound(outboundDedupKey(capabilityToken));
+    if (ctx.replyCompleted || outbound?.status === "sent" || outbound?.status === "dry_run" || (ctx.turnOutcome ?? "open") === "silent") {
+      return { ok: true, duplicate: true, dryRun: outbound?.status === "dry_run" || !feishuEgressLive(this.deps.config) };
+    }
+    if (outbound?.status === "pending" && now - outbound.atMs < 60_000) return { ok: false, error: "reply_in_flight" };
+    const claimed = await this.deps.store.claimSilence(capabilityToken, now);
+    if (!claimed) {
+      const again = await this.deps.store.getContext(capabilityToken, now);
+      if (again?.replyCompleted || again?.turnOutcome === "silent") {
+        return { ok: true, duplicate: true, dryRun: !feishuEgressLive(this.deps.config) };
+      }
+      return { ok: false, error: "invalid_or_expired_capability" };
+    }
+    return { ok: true, dryRun: !feishuEgressLive(this.deps.config) };
+  }
+
+  async getFeishuTask(args: { bindingId: string; taskGuid: string }): Promise<
+    | { ok: true; task: PublicTask }
+    | { ok: false; error: string; dryRun?: boolean }
+  > {
+    const ready = await this.prepareTaskCall(args.bindingId, args.taskGuid);
+    if (!ready.ok) return ready;
+    const loaded = await ready.session.getTask(args.taskGuid);
+    if (!loaded.ok) return loaded;
+    return { ok: true, task: publicTask(loaded.task) };
+  }
+
+  async listFeishuTaskComments(args: { bindingId: string; taskGuid: string; pageSize?: number }): Promise<
+    | { ok: true; comments: PublicTaskComment[] }
+    | { ok: false; error: string; dryRun?: boolean }
+  > {
+    const ready = await this.prepareTaskCall(args.bindingId, args.taskGuid);
+    if (!ready.ok) return ready;
+    const pageSize = args.pageSize ?? 20;
+    const loaded = await ready.session.listComments(args.taskGuid, pageSize);
+    if (!loaded.ok) return loaded;
+    return {
+      ok: true,
+      comments: loaded.comments.map((comment) =>
+        publicComment(
+          comment,
+          ready.binding.feishuAppId,
+          ready.binding.botOpenId ?? this.deps.config.feishuBotOpenId ?? ""
+        )
+      ),
+    };
+  }
+
+  async commentOnFeishuTask(args: {
+    bindingId: string;
+    taskGuid: string;
+    text: string;
+    replyToCommentId?: string;
+  }): Promise<{ ok: true; dryRun?: boolean; commentId?: string } | { ok: false; error: string; dryRun?: boolean }> {
+    if (args.replyToCommentId !== undefined && !isCommentId(args.replyToCommentId)) {
+      return { ok: false, error: "feishu_task_comment_invalid" };
+    }
+    const text = await this.scrubTaskText(args.bindingId, args.text, 3000);
+    if (!text.ok) return text;
+    if (!text.text.trim()) return { ok: false, error: "empty_text" };
+    const ready = await this.prepareTaskCall(args.bindingId, args.taskGuid);
+    if (!ready.ok) return ready;
+    const sent = await ready.session.createComment({
+      taskGuid: args.taskGuid,
+      content: text.text,
+      replyToCommentId: args.replyToCommentId,
+    });
+    return sent.ok ? { ok: true, commentId: sent.commentId } : sent;
+  }
+
+  async completeFeishuTask(args: {
+    bindingId: string;
+    taskGuid: string;
+    completed: boolean;
+  }): Promise<{ ok: true } | { ok: false; error: string; dryRun?: boolean }> {
+    const ready = await this.prepareTaskCall(args.bindingId, args.taskGuid);
+    if (!ready.ok) return ready;
+    const completedAt = args.completed ? String(this.nowMs()) : "0";
+    return ready.session.patchTask(args.taskGuid, { completed_at: completedAt }, ["completed_at"]);
+  }
+
+  async updateFeishuTask(args: {
+    bindingId: string;
+    taskGuid: string;
+    summary?: string;
+    description?: string;
+    agentTaskStatus?: string;
+    agentTaskProgress?: string;
+  }): Promise<{ ok: true } | { ok: false; error: string; dryRun?: boolean }> {
+    const fields: Array<["summary" | "description" | "agent_task_status" | "agent_task_progress", string]> = [];
+    const limits = { summary: 1000, description: 4000, agentTaskStatus: 200, agentTaskProgress: 200 } as const;
+    const incoming: Array<[keyof typeof limits, "summary" | "description" | "agent_task_status" | "agent_task_progress", string | undefined]> = [
+      ["summary", "summary", args.summary],
+      ["description", "description", args.description],
+      ["agentTaskStatus", "agent_task_status", args.agentTaskStatus],
+      ["agentTaskProgress", "agent_task_progress", args.agentTaskProgress],
+    ];
+    for (const [key, field, value] of incoming) {
+      if (value === undefined) continue;
+      const scrubbed = await this.scrubTaskText(args.bindingId, value, limits[key]);
+      if (!scrubbed.ok) return scrubbed;
+      fields.push([field, scrubbed.text]);
+    }
+    if (fields.length === 0) return { ok: false, error: "invalid_task_args" };
+    const ready = await this.prepareTaskCall(args.bindingId, args.taskGuid);
+    if (!ready.ok) return ready;
+    const task: Record<string, string> = {};
+    for (const [field, value] of fields) task[field] = value;
+    return ready.session.patchTask(args.taskGuid, task, fields.map(([field]) => field));
+  }
+
+  async appendFeishuTaskSteps(args: {
+    bindingId: string;
+    taskGuid: string;
+    steps: TaskStepInput[];
+    idempotentKey?: string;
+  }): Promise<{ ok: true } | { ok: false; error: string; dryRun?: boolean }> {
+    if (args.steps.length < 1 || args.steps.length > 20) return { ok: false, error: "invalid_task_args" };
+    const steps: TaskStepInput[] = [];
+    for (const step of args.steps) {
+      const content = await this.scrubTaskText(args.bindingId, step.content, 2000);
+      if (!content.ok) return content;
+      if (!content.text.trim()) return { ok: false, error: "empty_text" };
+      const quote = step.quote === undefined ? undefined : await this.scrubTaskText(args.bindingId, step.quote, 500);
+      if (quote && !quote.ok) return quote;
+      steps.push({
+        content: content.text,
+        ...(quote ? { quote: quote.text } : {}),
+        ...(step.timestamp ? { timestamp: step.timestamp } : {}),
+      });
+    }
+    const ready = await this.prepareTaskCall(args.bindingId, args.taskGuid);
+    if (!ready.ok) return ready;
+    return ready.session.appendSteps({ taskGuid: args.taskGuid, steps, idempotentKey: args.idempotentKey });
+  }
+
+  async setupFeishuTaskAgent(args: { bindingId: string }): Promise<
+    | {
+        ok: boolean;
+        register: { ok: boolean; app_name?: string; error?: string };
+        subscription: { ok: boolean; error?: string };
+      }
+    | { ok: false; error: string; dryRun?: boolean }
+  > {
+    const binding = this.deps.config.bindings.find((item) => item.bindingId === args.bindingId);
+    if (!binding) return { ok: false, error: "binding_not_found" };
+    if (!feishuEgressLive(this.deps.config, this.nowMs())) {
+      return { ok: false, dryRun: true, error: "feishu_egress_disabled" };
+    }
+    const opened = openFeishuTaskSession(binding, { fetchImpl: this.deps.fetchImpl });
+    if (!opened.ok) {
+      return {
+        ok: false,
+        register: { ok: false, error: opened.error },
+        subscription: { ok: false, error: opened.error },
+      };
+    }
+    const registered = await opened.session.registerAgent();
+    const subscribed = await opened.session.subscribeTasks();
+    return {
+      ok: registered.ok && subscribed.ok,
+      register: registered.ok ? { ok: true, ...(registered.appName ? { app_name: registered.appName } : {}) } : { ok: false, error: registered.error },
+      subscription: subscribed.ok ? { ok: true } : { ok: false, error: subscribed.error },
+    };
+  }
+
+  private async prepareTaskCall(
+    bindingId: string,
+    taskGuid: string
+  ): Promise<
+    | { ok: true; binding: BindingConfig; session: FeishuTaskSession }
+    | { ok: false; error: string; dryRun?: boolean }
+  > {
+    if (!isTaskGuid(taskGuid)) return { ok: false, error: "feishu_task_target_invalid" };
+    const binding = this.deps.config.bindings.find((item) => item.bindingId === bindingId);
+    if (!binding) return { ok: false, error: "binding_not_found" };
+    if (!feishuEgressLive(this.deps.config, this.nowMs())) {
+      return { ok: false, dryRun: true, error: "feishu_egress_disabled" };
+    }
+    const opened = openFeishuTaskSession(binding, { fetchImpl: this.deps.fetchImpl });
+    if (!opened.ok) return opened;
+    return { ok: true, binding, session: opened.session };
+  }
+
+  private async scrubTaskText(
+    bindingId: string,
+    value: string,
+    maxChars: number
+  ): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+    const openCode = await this.currentOpenOwnerCode(bindingId);
+    const scrubbed = scrubOutboundText(value, openCode);
+    if (scrubbed.leaked || (scrubbed.removed && !scrubbed.text)) return { ok: false, error: "owner_code_blocked" };
+    if ([...scrubbed.text].length > maxChars) return { ok: false, error: "text_too_long" };
+    return { ok: true, text: scrubbed.text };
+  }
+
+  private async lookupTaskActorName(binding: BindingConfig, openId: string): Promise<string | undefined> {
+    try {
+      const looked = await lookupContactDisplayNameByOpenId(binding, openId, { fetchImpl: this.deps.fetchImpl });
+      return looked.name;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private logTask(bindingId: string, action: string, detail?: string): void {
+    console.log(safeJsonForLog({ msg: "feishu_task_ingress", binding_id: bindingId, action, detail }));
   }
 
   private logGroupHistory(reason: string): void {
@@ -1170,6 +1700,64 @@ export class RelayOrchestrator {
       })
     );
   }
+}
+
+type PublicTask = {
+  task_guid: string;
+  summary: string;
+  description: string;
+  completed: boolean;
+  start?: string;
+  due?: string;
+  url?: string;
+  agent_task_status?: string;
+  agent_task_progress?: string;
+};
+
+type PublicTaskComment = {
+  comment_id?: string;
+  content: string;
+  author_name: string;
+  created_at?: string;
+  reply_to_comment_id?: string;
+};
+
+function publicTask(task: FeishuTaskDetail): PublicTask {
+  return {
+    task_guid: task.taskGuid,
+    summary: task.summary,
+    description: task.description,
+    completed: task.completed,
+    ...(task.start ? { start: task.start } : {}),
+    ...(task.due ? { due: task.due } : {}),
+    ...(task.url ? { url: task.url } : {}),
+    ...(task.agentTaskStatus ? { agent_task_status: task.agentTaskStatus } : {}),
+    ...(task.agentTaskProgress ? { agent_task_progress: task.agentTaskProgress } : {}),
+  };
+}
+
+function publicComment(comment: TaskComment, appId: string, botOpenId: string): PublicTaskComment {
+  const named = comment.creator ? usableSpeakerName(comment.creator.name, comment.creator.id) : undefined;
+  const author = commentIsFromApp(comment, appId, botOpenId) ? "本应用" : named || "某人";
+  return {
+    ...(comment.id ? { comment_id: comment.id } : {}),
+    content: comment.content,
+    author_name: author,
+    ...(comment.createdAt ? { created_at: comment.createdAt } : {}),
+    ...(comment.replyToCommentId ? { reply_to_comment_id: comment.replyToCommentId } : {}),
+  };
+}
+
+function hasReplyImages(images: ReplyImageInput[] | undefined): boolean {
+  return Boolean(images?.some((image) => image?.url || image?.image_key || image?.alt));
+}
+
+function taskEventDedupKey(feishuAppId: string, eventId: string): string {
+  return inboundDedupKey(feishuAppId, `taskevt:${eventId}`);
+}
+
+function taskEventDispatchKey(feishuAppId: string, eventId: string): string {
+  return dispatchDedupKey(feishuAppId, `taskevt:${eventId}`);
 }
 
 const PUBLIC_REPLY_ERRORS = new Set([

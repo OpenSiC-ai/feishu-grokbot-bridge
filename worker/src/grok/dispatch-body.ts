@@ -1,4 +1,4 @@
-import type { ChatKind, FromWhom, GrokWebhookDispatchBody, OwnerBindDispatch } from "../types";
+import type { ChatKind, FromWhom, GrokTaskDispatchBody, GrokWebhookDispatchBody, OwnerBindDispatch } from "../types";
 
 /**
  * Recent turns stay verbatim. Older turns are not sent in full.
@@ -12,6 +12,9 @@ export const PRIOR_SUMMARY_MAX_CHARS = 400;
 /** Fixed dispatch hint. Not copied into message.text, and not a protocol guarantee. */
 export const SKIP_IF_NO_REPLY =
   "若本轮不在飞书回答，必须调用 feishu_skip_reply，只传 relay_capability，不要只保持沉默。";
+/** Task wakes have no thinking reaction. Skipping only consumes the capability. */
+export const SKIP_IF_NO_TASK_REPLY =
+  "若本轮不评论这条飞书任务，必须调用 feishu_skip_reply，只传 relay_capability，不要只保持沉默。";
 const SNIPPET_CHARS = 48;
 
 export function boundDispatchHistory(turns: string[]): {
@@ -58,6 +61,43 @@ function summarizeDropped(dropped: string[]): string {
     summary = withMark.length <= PRIOR_SUMMARY_MAX_CHARS ? withMark : `${summary.slice(0, PRIOR_SUMMARY_MAX_CHARS - 1)}…`;
   }
   return summary.slice(0, PRIOR_SUMMARY_MAX_CHARS);
+}
+
+export function buildGrokTaskDispatchBody(args: {
+  capabilityToken: string;
+  correlationId: string;
+  bindingId: string;
+  grokBotId?: string;
+  fromWhom: { openId: string; name?: string; isOwner: boolean };
+  ownerBind?: OwnerBindDispatch;
+  feishuAppId: string;
+  tenantKey?: string;
+  taskGuid: string;
+  taskEventTypes: string[];
+  taskSummary?: string;
+  taskUrl?: string;
+  text: string;
+}): GrokTaskDispatchBody {
+  return {
+    relay_capability: args.capabilityToken,
+    correlation_id: args.correlationId,
+    relay_version: "0.1",
+    event: "feishu.task",
+    skip_if_no_reply: SKIP_IF_NO_TASK_REPLY,
+    binding_id: args.bindingId,
+    grok_bot_id: args.grokBotId,
+    from_whom: fromWhomPayload(args.fromWhom),
+    ...(args.ownerBind ? { owner_bind: args.ownerBind } : {}),
+    feishu: {
+      app_id: args.feishuAppId,
+      ...(args.tenantKey ? { tenant_key: args.tenantKey } : {}),
+      task_guid: args.taskGuid,
+      task_event_types: args.taskEventTypes,
+      ...(args.taskSummary ? { task_summary: args.taskSummary } : {}),
+      ...(args.taskUrl ? { task_url: args.taskUrl } : {}),
+    },
+    message: { text: args.text },
+  };
 }
 
 function fromWhomPayload(value: { openId: string; name?: string; isOwner: boolean }): FromWhom {
