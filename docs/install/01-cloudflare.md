@@ -293,7 +293,7 @@ WHERE binding_id = ?
 
 6. 再对同一个自定义主机名请求一次 `GET /healthz`。四个开关应与更新前一致，除非用户正在做下一节。
 
-这次飞书任务接入不新增 D1 表，也不改写已有聊天行。`capabilities.chat_kind` 只是多了一个值 `task`，`chat_id` 写成 `task:<task_guid>`。已有的 `p2p` 和 `group` 行保持原样。不要为这次升级跑迁移，不要 DROP，不要改已有列。代码切到线上之后，回到飞书说明补齐 3 项任务权限和事件 `task.task.update_user_access_v2`，发布版本，再由对应 Bot 调用 `feishu_task_setup`。这一步不打开真实收发开关，除非用户本来就要打开，并按下一节做。
+这次飞书任务接入不新增 D1 表，也不改写已有聊天行。`capabilities.chat_kind` 只是多了一个值 `task`，`chat_id` 写成 `task:<task_guid>`。已有的 `p2p` 和 `group` 行保持原样。不要为这次升级跑迁移，不要 DROP，不要改已有列。代码切到线上之后，回到飞书说明补齐任务权限（含 `task:attachment:read` 与 `task:attachment:write`）和事件 `task.task.update_user_access_v2`，发布版本，再由对应 Bot 调用 `feishu_task_setup`。没有附件读取权限时任务仍会派发，附件栏写暂时无法读取。这一步不打开真实收发开关，除非用户本来就要打开，并按下一节做。不要为这次升级改 D1，也不要改现网开关。
 
 `inherit` 会原样留下现网明文。代码里的 2 小时默认只在 `RELAY_CAPABILITY_TTL_MS` 这个变量不存在时生效。若第 2 步看到该明文仍是 `900000`，这一条不要 inherit，在同一次 metadata 里改成：
 

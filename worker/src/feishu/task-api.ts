@@ -4,6 +4,8 @@ import { feishuOrigin, fetchTenantToken, fetchWithTimeout } from "./tenant";
 const APP_ID_RE = /^cli_[A-Za-z0-9]{4,64}$/;
 const TASK_GUID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{7,99}$/;
 const RAW_ID_PREFIX = /^(ou_|oc_|om_|on_|cli_|ud_)/i;
+/** Platform no-permission, and the task v2 variant used when attachment scope is missing. */
+export const TASK_ATTACHMENT_PERMISSION_CODES = new Set([99991672, 1470403]);
 const COMMENT_ID_RE = /^[0-9]{1,20}$/;
 const STEP_TIME_RE = /^[0-9]{1,16}$/;
 
@@ -43,6 +45,16 @@ export type TaskComment = {
   creator?: TaskMember;
 };
 
+/** Safe attachment fields. Uploader ids and other raw user ids are never copied. */
+export type TaskAttachment = {
+  guid: string;
+  name: string;
+  size?: number;
+  url?: string;
+  uploadedAt?: string;
+  resource?: { type: "task"; id: string };
+};
+
 export type TaskStepInput = {
   content: string;
   quote?: string;
@@ -51,6 +63,11 @@ export type TaskStepInput = {
 
 export function isTaskGuid(value: string): boolean {
   return TASK_GUID_RE.test(value) && !RAW_ID_PREFIX.test(value);
+}
+
+/** Attachment guids use the same shape as task guids. open_id and chat_id prefixes are rejected. */
+export function isAttachmentGuid(value: string): boolean {
+  return isTaskGuid(value);
 }
 
 export function isCommentId(value: string): boolean {
@@ -112,6 +129,44 @@ export class FeishuTaskSession {
     const loaded = await this.call("GET", `/open-apis/task/v2/comments?${query.toString()}`, undefined, false);
     if (!loaded.ok) return loaded;
     return { ok: true, comments: readComments(loaded.data).slice(0, size) };
+  }
+
+  /**
+   * List task attachments. A missing scope (99991672 / 1470403), timeout, or other
+   * API failure stays `{ ok: false }` so a task wake can continue without the list.
+   */
+  async listTaskAttachments(
+    taskGuid: string,
+    pageSize: number
+  ): Promise<{ ok: true; attachments: TaskAttachment[] } | { ok: false; error: TaskApiError }> {
+    if (!isTaskGuid(taskGuid)) return { ok: false, error: "feishu_api_error" };
+    const size = Math.min(50, Math.max(1, Math.floor(pageSize)));
+    const query = new URLSearchParams({
+      resource_type: "task",
+      resource_id: taskGuid,
+      page_size: String(size),
+      user_id_type: "open_id",
+    });
+    const loaded = await this.call("GET", `/open-apis/task/v2/attachments?${query.toString()}`, undefined, false);
+    if (!loaded.ok) return loaded;
+    return { ok: true, attachments: readAttachments(loaded.data).slice(0, size) };
+  }
+
+  /** Fetch one attachment, including a fresh temporary download url. */
+  async getTaskAttachment(
+    attachmentGuid: string
+  ): Promise<{ ok: true; attachment: TaskAttachment } | { ok: false; error: TaskApiError }> {
+    if (!isAttachmentGuid(attachmentGuid)) return { ok: false, error: "feishu_api_error" };
+    const loaded = await this.call(
+      "GET",
+      `/open-apis/task/v2/attachments/${encodeURIComponent(attachmentGuid)}?user_id_type=open_id`,
+      undefined,
+      false
+    );
+    if (!loaded.ok) return loaded;
+    const attachment = readAttachment(readObject(loaded.data).attachment);
+    if (!attachment) return { ok: false, error: "feishu_api_error" };
+    return { ok: true, attachment };
   }
 
   async createComment(args: {
@@ -235,6 +290,9 @@ export class FeishuTaskSession {
     } catch {
       return { ok: false, error: mutation ? "feishu_reply_unknown" : "feishu_api_error" };
     }
+    if (typeof payload.code === "number" && TASK_ATTACHMENT_PERMISSION_CODES.has(payload.code)) {
+      return { ok: false, error: "feishu_api_error" };
+    }
     if (payload.code !== 0) return { ok: false, error: "feishu_api_error" };
     return { ok: true, data: payload.data };
   }
@@ -302,6 +360,93 @@ function readComments(data: unknown): TaskComment[] {
     });
   }
   return comments;
+}
+
+const RAW_ID_IN_TEXT = /(ou_|oc_|om_|on_|ud_)[A-Za-z0-9]/i;
+
+function readAttachments(data: unknown): TaskAttachment[] {
+  const items = readObject(data).items;
+  if (!Array.isArray(items)) return [];
+  const attachments: TaskAttachment[] = [];
+  for (const item of items.slice(0, 50)) {
+    const attachment = readAttachment(item);
+    if (attachment) attachments.push(attachment);
+  }
+  return attachments;
+}
+
+function readAttachment(value: unknown): TaskAttachment | undefined {
+  const row = readObject(value);
+  const guid = typeof row.guid === "string" ? row.guid.trim() : "";
+  if (!isAttachmentGuid(guid)) return undefined;
+  const uploadedAt = readStamp(row.uploaded_at);
+  const size = readSize(row.size);
+  const url = usableAttachmentUrl(row.url);
+  const resource = readAttachmentResource(row.resource);
+  return {
+    guid,
+    name: safeAttachmentName(row.name),
+    ...(size !== undefined ? { size } : {}),
+    ...(url ? { url } : {}),
+    ...(uploadedAt ? { uploadedAt } : {}),
+    ...(resource ? { resource } : {}),
+  };
+}
+
+function readAttachmentResource(value: unknown): { type: "task"; id: string } | undefined {
+  const row = readObject(value);
+  const type = typeof row.type === "string" ? row.type.trim() : "";
+  const id = typeof row.id === "string" ? row.id.trim() : "";
+  if (type !== "task" || !isTaskGuid(id)) return undefined;
+  return { type: "task", id };
+}
+
+function safeAttachmentName(value: unknown): string {
+  if (typeof value !== "string") return "未命名附件";
+  const trimmed = value.trim().replace(/\s+/g, " ");
+  if (!trimmed || RAW_ID_PREFIX.test(trimmed) || RAW_ID_IN_TEXT.test(trimmed)) return "未命名附件";
+  return trimmed.length > 200 ? trimmed.slice(0, 200) : trimmed;
+}
+
+function readSize(value: unknown): number | undefined {
+  const raw =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && /^[0-9]{1,16}$/.test(value.trim())
+        ? Number(value.trim())
+        : undefined;
+  if (raw === undefined || !Number.isSafeInteger(raw) || raw < 0) return undefined;
+  return raw;
+}
+
+function readStamp(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return String(value);
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!/^[0-9]{1,16}$/.test(trimmed) || trimmed === "0") return undefined;
+  return trimmed;
+}
+
+export function usableAttachmentUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2_000 || RAW_ID_IN_TEXT.test(trimmed)) return undefined;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "https:") return undefined;
+    const host = url.hostname.toLowerCase();
+    const allowed =
+      host === "feishu.cn" ||
+      host.endsWith(".feishu.cn") ||
+      host === "larksuite.com" ||
+      host.endsWith(".larksuite.com") ||
+      host.endsWith(".feishucdn.com") ||
+      host.endsWith(".larksuitecdn.com");
+    if (!allowed) return undefined;
+    return trimmed;
+  } catch {
+    return undefined;
+  }
 }
 
 function readMembers(value: unknown): TaskMember[] {

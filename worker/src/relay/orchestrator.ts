@@ -4,11 +4,13 @@ import type { ReplyFormat, ReplyImageInput } from "../feishu/outbound-content";
 import { planOutboundReply } from "../feishu/outbound-content";
 import { lookupContactDisplayNameByOpenId, lookupContactUserByName, usableSpeakerName } from "../feishu/contact-lookup";
 import {
+  isAttachmentGuid,
   isCommentId,
   isTaskGuid,
   openFeishuTaskSession,
   type FeishuTaskDetail,
   type FeishuTaskSession,
+  type TaskAttachment,
   type TaskComment,
   type TaskStepInput,
 } from "../feishu/task-api";
@@ -376,7 +378,13 @@ export class RelayOrchestrator {
       this.logTask(binding.bindingId, "ignored", "not_member");
       return { action: "ignored", detail: "not_member" };
     }
-    const comments = await opened.session.listComments(parsed.taskGuid, 20);
+    const [comments, attachments] = await Promise.all([
+      opened.session.listComments(parsed.taskGuid, 20),
+      opened.session.listTaskAttachments(parsed.taskGuid, 20).catch(() => ({
+        ok: false as const,
+        error: "feishu_api_error" as const,
+      })),
+    ]);
     if (
       shouldIgnoreSelfEcho({
         otherChanges: parsed.classification.otherChanges,
@@ -424,6 +432,8 @@ export class RelayOrchestrator {
       eventTypes: parsed.classification.shownTypes,
       comments: comments.ok ? comments.comments : [],
       commentsOk: comments.ok,
+      attachments: attachments.ok ? attachments.attachments : [],
+      attachmentsOk: attachments.ok,
       appId: binding.feishuAppId,
       botOpenId: args.botOpenId,
     });
@@ -1391,6 +1401,30 @@ export class RelayOrchestrator {
     };
   }
 
+  async listFeishuTaskAttachments(args: { bindingId: string; taskGuid: string; pageSize?: number }): Promise<
+    | { ok: true; attachments: PublicTaskAttachment[] }
+    | { ok: false; error: string; dryRun?: boolean }
+  > {
+    const ready = await this.prepareTaskCall(args.bindingId, args.taskGuid);
+    if (!ready.ok) return ready;
+    const pageSize = args.pageSize ?? 20;
+    const loaded = await ready.session.listTaskAttachments(args.taskGuid, pageSize);
+    if (!loaded.ok) return loaded;
+    return { ok: true, attachments: loaded.attachments.map((item) => publicAttachment(item)) };
+  }
+
+  async getFeishuTaskAttachment(args: { bindingId: string; attachmentGuid: string }): Promise<
+    | { ok: true; attachment: PublicTaskAttachment }
+    | { ok: false; error: string; dryRun?: boolean }
+  > {
+    if (!isAttachmentGuid(args.attachmentGuid)) return { ok: false, error: "feishu_task_attachment_invalid" };
+    const ready = await this.prepareTaskSession(args.bindingId);
+    if (!ready.ok) return ready;
+    const loaded = await ready.session.getTaskAttachment(args.attachmentGuid);
+    if (!loaded.ok) return loaded;
+    return { ok: true, attachment: publicAttachment(loaded.attachment, true) };
+  }
+
   async commentOnFeishuTask(args: {
     bindingId: string;
     taskGuid: string;
@@ -1517,6 +1551,13 @@ export class RelayOrchestrator {
     | { ok: false; error: string; dryRun?: boolean }
   > {
     if (!isTaskGuid(taskGuid)) return { ok: false, error: "feishu_task_target_invalid" };
+    return this.prepareTaskSession(bindingId);
+  }
+
+  private async prepareTaskSession(bindingId: string): Promise<
+    | { ok: true; binding: BindingConfig; session: FeishuTaskSession }
+    | { ok: false; error: string; dryRun?: boolean }
+  > {
     const binding = this.deps.config.bindings.find((item) => item.bindingId === bindingId);
     if (!binding) return { ok: false, error: "binding_not_found" };
     if (!feishuEgressLive(this.deps.config, this.nowMs())) {
@@ -1722,6 +1763,15 @@ type PublicTaskComment = {
   reply_to_comment_id?: string;
 };
 
+type PublicTaskAttachment = {
+  guid: string;
+  name: string;
+  size?: number;
+  url?: string;
+  uploaded_at?: string;
+  resource?: { type: "task"; id: string };
+};
+
 function publicTask(task: FeishuTaskDetail): PublicTask {
   return {
     task_guid: task.taskGuid,
@@ -1733,6 +1783,17 @@ function publicTask(task: FeishuTaskDetail): PublicTask {
     ...(task.url ? { url: task.url } : {}),
     ...(task.agentTaskStatus ? { agent_task_status: task.agentTaskStatus } : {}),
     ...(task.agentTaskProgress ? { agent_task_progress: task.agentTaskProgress } : {}),
+  };
+}
+
+function publicAttachment(item: TaskAttachment, includeResource = false): PublicTaskAttachment {
+  return {
+    guid: item.guid,
+    name: item.name,
+    ...(item.size !== undefined ? { size: item.size } : {}),
+    ...(item.url ? { url: item.url } : {}),
+    ...(item.uploadedAt ? { uploaded_at: item.uploadedAt } : {}),
+    ...(includeResource && item.resource ? { resource: item.resource } : {}),
   };
 }
 

@@ -20,9 +20,9 @@
 
 群里没有 @ 机器人的消息不会叫醒例程。单聊不需要 @。群里 @ 到机器人时，中转用这条绑定的飞书应用读取当前群名，写入派发信封的 `feishu.chat_name`，并刷新已知会话里的群显示名。群改名后，下一条 @ 会带上新名字。查不到、超时或没有权限时省略这个字段，保留已缓存的旧名，入站照常派发。单聊不带这个字段。
 
-飞书任务走同一条 `/feishu/<binding_id>/events`。事件是 `task.task.update_user_access_v2`。本应用在该任务的负责人或关注人里时，中转派发 `event: "feishu.task"`。`feishu_send_reply` 会把正文写成这条任务的评论。发布应用之后调用一次 `feishu_task_setup`，完成智能体注册和任务订阅。
+飞书任务走同一条 `/feishu/<binding_id>/events`。事件是 `task.task.update_user_access_v2`。本应用在该任务的负责人或关注人里时，中转派发 `event: "feishu.task"`。能读到附件时，`message.text` 的附件段带上文件名、大小、`attachment_guid` 和约 3 分钟有效的临时下载链接；没有附件权限或读取失败时仍派发，附件栏写暂时无法读取。`feishu_send_reply` 会把正文写成这条任务的评论。发布应用之后调用一次 `feishu_task_setup`，完成智能体注册和任务订阅。
 
-`/mcp` 上固定是这 12 个工具：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`，以及 `feishu_task_get`、`feishu_task_list_comments`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`。`feishu_list_chats` 只读，用参数 `mcp_bearer` 认当前绑定，只返回该应用已经加入的群的显示名，不返回 `chat_id`。任务工具同样用 `mcp_bearer` 认绑定，只认 `task_guid`，不接收也不返回 `open_id`。长程任务的 `relay_capability` 默认 2 小时（`RELAY_CAPABILITY_TTL_MS=7200000`）。飞书应用按 [飞书机器人说明](docs/install/03-feishu-bot.md) 开通 14 项权限，不要开通更宽的 `im:message`，也不要订阅租户级任务事件 `task.task.update_tenant_v1`。其中 `im:chat:readonly` 同时用于入站补群名、按群名主动发消息，以及 `feishu_list_chats` 列出已加入群名。
+`/mcp` 上固定是这 14 个工具：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`，以及 `feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`。`feishu_list_chats` 只读，用参数 `mcp_bearer` 认当前绑定，只返回该应用已经加入的群的显示名，不返回 `chat_id`。任务工具同样用 `mcp_bearer` 认绑定。除 `feishu_task_get_attachment` 只认 `attachment_guid` 外，其余只认 `task_guid`。它们不接收也不返回 `open_id`。临时下载链接约 3 分钟有效，过期用 `feishu_task_get_attachment` 刷新。长程任务的 `relay_capability` 默认 2 小时（`RELAY_CAPABILITY_TTL_MS=7200000`）。飞书应用按 [飞书机器人说明](docs/install/03-feishu-bot.md) 开通 16 项权限，不要开通更宽的 `im:message`，也不要订阅租户级任务事件 `task.task.update_tenant_v1`，也不要开通租户级、受限或旧版任务权限。其中 `im:chat:readonly` 同时用于入站补群名、按群名主动发消息，以及 `feishu_list_chats` 列出已加入群名。`task:attachment:read` 用于读取附件。
 
 ## 开始之前准备三样
 
@@ -49,8 +49,8 @@
 | 要升级的部分 | 说明 |
 | --- | --- |
 | 线上 Worker 换代码 | [已有线上 Worker 升级](docs/install/01-cloudflare.md#已有线上-worker-升级)。必须 `POST .../versions?bindings_inherit=strict` 继承既有绑定，不要用 `wrangler deploy`。若现网明文 `RELAY_CAPABILITY_TTL_MS` 仍是 `900000`，同一次上传改成 `7200000` |
-| 既有 Grok Bot 的例程和连接器 | [已有 Bot 升级](docs/install/02-grok-webhook-routine.md#已有-bot-升级)。补上 `feishu.task` 和任务工具说明。中转多了工具之后，每个 Bot 都要刷新或重连自己的自定义 MCP 连接器，直到能看到 12 个工具 |
-| 已发布的飞书应用 | [配置飞书机器人](docs/install/03-feishu-bot.md)。对照 14 项补齐，加上 `task.task.update_user_access_v2`。改完权限必须重新创建版本并发布，然后调用 `feishu_task_setup`。登录开放平台只在用户自己的电脑、自己的浏览器里进行 |
+| 既有 Grok Bot 的例程和连接器 | [已有 Bot 升级](docs/install/02-grok-webhook-routine.md#已有-bot-升级)。补上 `feishu.task` 和任务工具说明，含附件与 3 分钟临时链接。中转多了工具之后，每个 Bot 都要刷新或重连自己的自定义 MCP 连接器，直到能看到 14 个工具 |
+| 已发布的飞书应用 | [配置飞书机器人](docs/install/03-feishu-bot.md)。对照 16 项补齐，含 `task:attachment:read` 与 `task:attachment:write`，加上 `task.task.update_user_access_v2`。改完权限必须重新创建版本并发布，然后调用 `feishu_task_setup`。登录开放平台只在用户自己的电脑、自己的浏览器里进行 |
 
 密钥只出现在说明里的名字和存放位置。不要把密钥写进仓库。验收对照 [安装验收](docs/INSTALL_ACCEPTANCE_ZH.md) 的「当前安装与升级验收」。
 
