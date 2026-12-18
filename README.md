@@ -18,11 +18,13 @@
 4. 例程把入站当成这次要完成的任务，用 MCP 工具 `feishu_send_reply` 把回复交回中转的 `/mcp`。这一轮不回答时，调用 `feishu_skip_reply`，中转只摘掉思考中的表情，不发消息。
 5. 中转把回复发回原来的飞书会话。
 
-群里没有 @ 机器人的消息不会叫醒例程。单聊不需要 @。群里 @ 到机器人时，中转用这条绑定的飞书应用读取当前群名，写入派发信封的 `feishu.chat_name`，并刷新已知会话里的群显示名。群改名后，下一条 @ 会带上新名字。查不到、超时或没有权限时省略这个字段，保留已缓存的旧名，入站照常派发。单聊不带这个字段。
+群里没有 @ 机器人的消息不会叫醒例程。单聊不需要 @。多轮上下文按绑定、会话、线程根消息和发送人分开保存：最近若干轮放进 `message.prior_turns`，更早的压成 `message.earlier_summary`。不同的人、不同的群不共用同一段飞书历史。群里 @ 到机器人时，中转用这条绑定的飞书应用读取当前群名，写入派发信封的 `feishu.chat_name`，并刷新已知会话里的群显示名。群改名后，下一条 @ 会带上新名字。查不到、超时或没有权限时省略这个字段，保留已缓存的旧名，入站照常派发。单聊不带这个字段。
 
-飞书任务走同一条 `/feishu/<binding_id>/events`。事件是 `task.task.update_user_access_v2`。本应用在该任务的负责人或关注人里时，中转派发 `event: "feishu.task"`。能读到附件时，`message.text` 的附件段带上文件名、大小、`attachment_guid` 和约 3 分钟有效的临时下载链接；没有附件权限或读取失败时仍派发，附件栏写暂时无法读取。`feishu_send_reply` 会把正文写成这条任务的评论。发布应用之后调用一次 `feishu_task_setup`，完成智能体注册和任务订阅。整点巡检不另建清单映射：每个已启用绑定用自己的 `tenant_access_token` 发现可见清单。有差异时合并成一条 `event: "feishu.tasklist_patrol"`，没有差异不推送。`feishu_tasklist_list` 与 `feishu_tasklist_list_tasks` 只读，不返回 `open_id`。快照表是 `worker/migrations/0012_tasklist_patrol_snapshot.sql`，这次没有应用到生产。
+飞书任务走同一条 `/feishu/<binding_id>/events`。事件是 `task.task.update_user_access_v2`。本应用在该任务的负责人或关注人里时，中转派发 `event: "feishu.task"`。例程可以读详情、改标题和描述、改智能体状态和进度、完成或重新打开、发评论和回复，并列出附件、读取约 3 分钟有效的临时下载链接。附件结果不返回 `open_id` 或上传者 id。截止时间会写进任务正文；当前工具不能改截止时间。本应用自己刚写的评论不会再叫醒一轮。没有附件权限或读取失败时仍派发，附件栏写暂时无法读取。`feishu_send_reply` 会把正文写成这条任务的评论。发布应用并打开出站之后，调用一次 `feishu_task_setup`，完成智能体注册和任务订阅。
 
-`/mcp` 上固定是这 16 个工具：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`，以及 `feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`、`feishu_tasklist_list`、`feishu_tasklist_list_tasks`。`feishu_list_chats` 只读，用参数 `mcp_bearer` 认当前绑定，只返回该应用已经加入的群的显示名，不返回 `chat_id`。任务工具同样用 `mcp_bearer` 认绑定。除 `feishu_task_get_attachment` 只认 `attachment_guid` 外，其余只认 `task_guid`。它们不接收也不返回 `open_id`。临时下载链接约 3 分钟有效，过期用 `feishu_task_get_attachment` 刷新。长程任务的 `relay_capability` 默认 2 小时（`RELAY_CAPABILITY_TTL_MS=7200000`）。飞书应用按 [飞书机器人说明](docs/install/03-feishu-bot.md) 开通 16 项权限，不要开通更宽的 `im:message`，也不要订阅租户级任务事件 `task.task.update_tenant_v1`，也不要开通租户级、受限或旧版任务权限。其中 `im:chat:readonly` 同时用于入站补群名、按群名主动发消息，以及 `feishu_list_chats` 列出已加入群名。`task:attachment:read` 用于读取附件。
+项目任务清单不另建「清单 ↔ 机器人」映射。每个已启用绑定用自己的 `tenant_access_token` 发现可见清单。人在飞书客户端把项目任务清单共享给这个机器人所在的项目群，并设为可编辑协作成员之后，整点巡检就能看到人与人之间的任务。Cloudflare Cron `0 * * * *` 全天每小时整点在纯代码层和 D1 表 `tasklist_patrol_snapshot` 比对。没有变化不推送，例程不跑。有变化时，同一小时、同一个机器人合并成一条 `event: "feishu.tasklist_patrol"`。第一次见到某份清单只建基线。机器人自己改过的字段会写回快照，下一轮不再报成差异。机器人已经是负责人的任务留给实时事件，巡检不再重复推送。缺清单权限时记日志并跳过。快照表是 `worker/migrations/0012_tasklist_patrol_snapshot.sql`。新安装按顺序执行到这一份；已有库在切流时用 D1 HTTP query API 补上，不要 `wrangler d1 migrations apply --remote`。另一条 Cron `* * * * *` 只做超时未回复的扫尾。
+
+`/mcp` 上固定是这 16 个工具：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`，以及 `feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`、`feishu_tasklist_list`、`feishu_tasklist_list_tasks`。参数和脱敏见 [webhook 例程说明](docs/install/02-grok-webhook-routine.md) 的工具表。`feishu_list_chats` 只读，用 `mcp_bearer` 认当前绑定，只返回已加入群的显示名，不返回 `chat_id`。任务工具同样用 `mcp_bearer`。`feishu_task_get_attachment` 只认 `attachment_guid`。`feishu_tasklist_list_tasks` 认 `tasklist_guid`。`feishu_task_setup` 和 `feishu_tasklist_list` 不认任务 id。其余任务工具认 `task_guid`。它们不接收也不返回 `open_id`。临时下载链接约 3 分钟有效。长程任务的 `relay_capability` 默认 2 小时（`RELAY_CAPABILITY_TTL_MS=7200000`）。飞书应用按 [飞书机器人说明](docs/install/03-feishu-bot.md) 开通 17 项 tenant 权限。不要开通更宽的 `im:message`，不要勾选历史 v1 `task:task`，不要订阅 `task.task.update_tenant_v1`，也不要开通全租户任务特权。`im:chat:readonly` 同时用于入站补群名、按群名主动发消息，以及 `feishu_list_chats`。`task:attachment:read` 用于读取附件。`task:tasklist:read` 用于发现清单。自定义分组和自定义字段的 v2 权限名在飞书说明里单独列出；当前代码不调用那两组接口。
 
 ## 开始之前准备三样
 
@@ -48,9 +50,9 @@
 
 | 要升级的部分 | 说明 |
 | --- | --- |
-| 线上 Worker 换代码 | [已有线上 Worker 升级](docs/install/01-cloudflare.md#已有线上-worker-升级)。必须 `POST .../versions?bindings_inherit=strict` 继承既有绑定，不要用 `wrangler deploy`。若现网明文 `RELAY_CAPABILITY_TTL_MS` 仍是 `900000`，同一次上传改成 `7200000` |
-| 既有 Grok Bot 的例程和连接器 | [已有 Bot 升级](docs/install/02-grok-webhook-routine.md#已有-bot-升级)。补上 `feishu.task` 和任务工具说明，含附件与 3 分钟临时链接。中转多了工具之后，每个 Bot 都要刷新或重连自己的自定义 MCP 连接器，直到能看到 16 个工具 |
-| 已发布的飞书应用 | [配置飞书机器人](docs/install/03-feishu-bot.md)。对照 16 项补齐，含 `task:attachment:read` 与 `task:attachment:write`，加上 `task.task.update_user_access_v2`。改完权限必须重新创建版本并发布，然后调用 `feishu_task_setup`。登录开放平台只在用户自己的电脑、自己的浏览器里进行 |
+| 线上 Worker 换代码 | [已有线上 Worker 升级](docs/install/01-cloudflare.md#已有线上-worker-升级)。必须 `POST .../versions?bindings_inherit=strict` 继承既有绑定，不要用 `wrangler deploy`。若现网明文 `RELAY_CAPABILITY_TTL_MS` 仍是 `900000`，同一次上传改成 `7200000`。同一节补 D1 `0012_tasklist_patrol_snapshot.sql`，并确认两条 Cron：`* * * * *` 与 `0 * * * *` |
+| 既有 Grok Bot 的例程和连接器 | [已有 Bot 升级](docs/install/02-grok-webhook-routine.md#已有-bot-升级)。补上 `feishu.task`、`feishu.tasklist_patrol` 和任务工具说明。中转多了工具之后，每个 Bot 都要刷新或重连自己的自定义 MCP 连接器，直到能看到 16 个工具 |
+| 已发布的飞书应用 | [配置飞书机器人](docs/install/03-feishu-bot.md)。对照 17 项补齐，含 `task:comment:read`、`task:attachment:read`、`task:tasklist:read`，加上 `task.task.update_user_access_v2`。不要勾选历史 v1 `task:task`。改完权限必须重新创建版本并发布，然后调用 `feishu_task_setup`。让机器人旁观项目任务时，把清单共享给它所在的项目群并设为可编辑。登录开放平台只在用户自己的电脑、自己的浏览器里进行 |
 
 密钥只出现在说明里的名字和存放位置。不要把密钥写进仓库。验收对照 [安装验收](docs/INSTALL_ACCEPTANCE_ZH.md) 的「当前安装与升级验收」。
 

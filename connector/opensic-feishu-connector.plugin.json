@@ -27,6 +27,8 @@
       "feishu_list_chats",
       "feishu_task_get",
       "feishu_task_list_comments",
+      "feishu_task_list_attachments",
+      "feishu_task_get_attachment",
       "feishu_task_comment",
       "feishu_task_complete",
       "feishu_task_update",
@@ -54,9 +56,24 @@
     "do_not_subscribe": ["task.task.update_tenant_v1"]
   },
   "feishu_scopes": {
-    "count": 14,
-    "task_scopes": ["task:task:write", "task:task:read", "task:comment:write"],
-    "do_not_enable": ["im:message"]
+    "count": 17,
+    "task_scopes": [
+      "task:task:read",
+      "task:task:write",
+      "task:comment:read",
+      "task:comment:write",
+      "task:attachment:read",
+      "task:tasklist:read"
+    ],
+    "not_called": [
+      "task:section:read",
+      "task:section:write",
+      "task:custom_field:read",
+      "task:custom_field:write",
+      "task:attachment:write",
+      "task:tasklist:write"
+    ],
+    "do_not_enable": ["im:message", "task:task", "task:task:readonly"]
   },
   "live_window_env": "RELAY_LIVE_UNTIL_MS",
   "live_window_removed": true,

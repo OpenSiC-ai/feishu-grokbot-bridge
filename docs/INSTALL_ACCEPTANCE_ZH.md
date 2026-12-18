@@ -8,10 +8,11 @@
 
 全新安装通过，下面要同时成立：
 
-- MCP 工具是这 14 个：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`、`feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`。例程指令和连接器里的名字与此相同。`feishu_task_list_attachments` 与 `feishu_task_get_attachment` 只读，不返回 `open_id`。临时下载链接约 3 分钟有效。
+- MCP 工具是这 16 个：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`、`feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`、`feishu_tasklist_list`、`feishu_tasklist_list_tasks`。例程指令和连接器里的名字与此相同。`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_tasklist_list` 与 `feishu_tasklist_list_tasks` 只读，不返回 `open_id` 或上传者 id。临时下载链接约 3 分钟有效。`feishu_task_update` 不能改截止时间。
 - `feishu_list_chats` 只读。认人与 `feishu_send_direct` 相同，可选参数是 `mcp_bearer`；填了但无效则失败关闭，不退回请求头。返回只有已加入群的显示名，没有 `chat_id`。它不发消息，也不消费 `relay_capability`。
 - 群入站用应用身份查询当前群名，写入 `feishu.chat_name`，并刷新已知会话缓存。群改名后下一条 @ 带上新名字。查不到、超时或缺权限时省略该字段，保留旧缓存，不阻断入站。单聊没有这个字段。
-- `im:chat:readonly` 同时用于入站补群名、按群名主动发消息、`feishu_list_chats` 列已加入群名。飞书权限是 [飞书机器人说明](install/03-feishu-bot.md) 的 16 项，含 `task:task:write`、`task:task:read`、`task:comment:write`、`task:attachment:read`、`task:attachment:write`。没有开通 `im:message`，没有订阅 `task.task.update_tenant_v1`，没有开通租户级、受限或旧版任务权限。事件是 `im.message.receive_v1` 和 `task.task.update_user_access_v2`，共用同一个请求地址。权限有改动时，已经重新创建版本并发布，并调用过 `feishu_task_setup`。
+- `im:chat:readonly` 同时用于入站补群名、按群名主动发消息、`feishu_list_chats` 列已加入群名。飞书权限是 [飞书机器人说明](install/03-feishu-bot.md) 的 17 项 tenant 权限，含 `task:task:read`、`task:task:write`、`task:comment:read`、`task:comment:write`、`task:attachment:read`、`task:tasklist:read`。没有开通 `im:message`，没有勾选历史 v1 `task:task`，没有订阅 `task.task.update_tenant_v1`，没有开通全租户任务特权。自定义分组和自定义字段权限没有拿来代替这 17 项。事件是 `im.message.receive_v1` 和 `task.task.update_user_access_v2`，共用同一个请求地址。权限有改动时，已经重新创建版本并发布，并调用过 `feishu_task_setup`。项目任务清单已共享给对应机器人所在的项目群，协作角色是可编辑。
+- D1 迁移按文件名执行到 `0012_tasklist_patrol_snapshot.sql`。Cron 同时有 `* * * * *` 和 `0 * * * *`。没有用 `wrangler deploy` 创建脚本或补 cron。
 - 长程回复有效期默认 2 小时。新安装的 metadata 里没有 `RELAY_CAPABILITY_TTL_MS`，代码默认 `7200000`。若写了该明文，值是 `7200000`。
 - 飞书开放平台是在用户自己的电脑、自己的浏览器里登录的。远程或共用的 Bot 电脑上没有这次飞书登录。
 - 交接字段与第 1 份「登记一条绑定」的表一致：`binding_id`、可空的 `grok_bot_id`、`feishu_app_id`、`feishu_domain`、`bot_open_id`、`app_secret`、`encrypt_key`、`verification_token`、`grok_webhook_url`、`grok_webhook_bearer`、`mcp_http_bearer`。两把 Bearer 不是同一个值。事件地址是 `https://<自定义主机名>/feishu/<binding_id>/events`，不是 `workers.dev`。
@@ -20,8 +21,8 @@
 
 - 代码切流使用 `POST /accounts/{account_id}/workers/scripts/{script_name}/versions?bindings_inherit=strict`，然后把该版本设为 100%。没有使用 `wrangler deploy`。
 - 若切流前明文 `RELAY_CAPABILITY_TTL_MS` 是 `900000`，同一次上传已把它改成 `7200000`，没有 inherit 留下旧值。名字本来就不存在，或已经是 `7200000` 时，不另写 `900000`。
-- 每个既有 Bot 的 webhook 例程指令已有 `feishu.chat_name`、`feishu_list_chats` 和 `event` 为 `feishu.task` 的处理说明，含附件与 `feishu_task_get_attachment` 的 3 分钟临时链接。中转新增工具后，该 Bot 已刷新或重连自定义 MCP 连接器，并能看到上面 14 个工具。
-- 已发布的飞书应用已补齐 16 项里缺的权限，含 `task:attachment:read` 与 `task:attachment:write`，订阅了 `task.task.update_user_access_v2`，并重新创建版本、发布。未发布的勾选不算通过。发布后已调用 `feishu_task_setup`。这次不需要 D1 迁移。没有附件读取权限时任务仍会派发。
+- 每个既有 Bot 的 webhook 例程指令已有 `feishu.chat_name`、`feishu_list_chats`、`event` 为 `feishu.task` 和 `event` 为 `feishu.tasklist_patrol` 的处理说明。巡检段写明信息完整时只 `feishu_skip_reply`。中转新增工具后，该 Bot 已刷新或重连自定义 MCP 连接器，并能看到上面 16 个工具。
+- 已发布的飞书应用已补齐 17 项里缺的权限，含 `task:comment:read`、`task:attachment:read` 与 `task:tasklist:read`，订阅了 `task.task.update_user_access_v2`，并重新创建版本、发布。未发布的勾选不算通过。发布后已调用 `feishu_task_setup`。已有库若还没有 `tasklist_patrol_snapshot`，已用 D1 HTTP query API 补上 `0012`，没有使用 `wrangler d1 migrations apply --remote`。schedules 里同时有两条 Cron。没有附件读取权限时任务仍会派发。没有清单读取权限时巡检跳过该机器人。
 
 本验收不代替某个现网账号上的真实飞书往返。密钥、真实域名和真实 App ID 不写进仓库。
 
@@ -31,7 +32,7 @@
 
 ## 一对现有 Grok Bot
 
-当前 `/mcp` 注册 14 个工具：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`、`feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`。`relay_capability` 默认 2 小时（`7200000`）。群入站在查得到群名时带 `feishu.chat_name`。任务入站的 `event` 是 `feishu.task`。下面这段是当时对回复、主动发送和所有者的记录。
+下面这一段是早前对回复、主动发送和所有者的记录。工具数量以本节上面的「当前安装与升级验收」为准，是 16 个，不是这里曾经写过的 14 个。`relay_capability` 默认 2 小时（`7200000`）。群入站在查得到群名时带 `feishu.chat_name`。任务实时入站的 `event` 是 `feishu.task`，小时级清单差异的 `event` 是 `feishu.tasklist_patrol`。
 
 一个 `binding_id` 对一个已经存在的 Grok Bot 例程，再对一个飞书应用。Worker 把飞书消息 POST 到该例程的 webhook，MCP 工具 `feishu_send_reply` 收 `relay_capability` 和 `text`，也可以带 Markdown 和 `images`。不能改传 `chat_id`、`open_id` 或 `bot_id`。派发 JSON 顶层有 `from_whom`：`open_id` 是该飞书应用下的发送人，`name` 有则是显示名，`is_owner` 由中转比对 `binding_owner` 后写入。Bot 不要自己比对飞书 open_id。`is_owner` 为 true 时，把对方当作这个 Grok Bot 使用者在飞书里的分身；为 false 时按显示名当作另一个人，没有名字时也不要当作使用者。没有所有者时 `is_owner` 为 false，对话不因此被拦住。回答只用这个人自己的 `prior_turns` / `earlier_summary`。保持 Bot 已有的身份、项目职责和记忆。不要声称看到了 Grok Bot 原生私聊全文，也不要把那份私聊原文当成对同事可说的内容。回飞书时不要把 open_id 念出来。另外有 `feishu_send_direct`（主动发送，只认显示名或别名，不消费 capability；此版本已含按显示名查通讯录与按已加入群名解析。从飞书当前对话向另一会话主动发信时，省略 target 或命中当前对话会返回 `use_feishu_send_reply`，命中另一个人或群则允许发出；主动发信优先用请求体 `mcp_bearer` 里调用方自己的 MCP Bearer 认人，省略时才用请求头，见 `docs/STAGE_FEISHU_CHAT_ZH.md`）。绑定所有者：未绑定的飞书入站（单聊或群）会在派发信封的 `owner_bind` 里向 Grok Bot 使用者发一次验证码；同一组未过期的码不刷新，之后用 `already_notified` 且不再附带数字。对话不因此被拦住，`from_whom.is_owner` 仍为 false。Grok Bot 原生对话不自动调用 `feishu_owner_code`。仅当用户在这次对话里明确要求查询是否已绑定所有者，或明确要求发起或完成绑定流程时才调用。若返回 `still_valid`，重复同一组未过期的码。更换所有者仍须用户明确要求，才传 `replace_owner=true`。用户到该机器人的飞书单聊发送这 6 位数字后，中转把事件里的 `open_id` 写入 `binding_owner`。群里发数字不绑定。出站正文若含当前验证码，中转会去掉后再发，或在去不干净时不发。走 `PILOT_*` 的绑定也能记下，不迁进设置表，也不新增表。群里 @ 到机器人时，仓库里另有尚未部署的本轮临时群上下文（`message.group_recent` / `message.replied_to`），不写入长期 `prior_turns`，也不订阅群全量消息。单聊引用回复（入站事件带 `parent_id`）会在同一封包里带上 `message.replied_to`（被回复消息的显示名和正文）；没有 `parent_id` 则没有这个字段。单聊不为此拉取 `group_recent` 或群历史，也不写入 `prior_turns`。这一段也还没部署，见 `docs/STAGE_FEISHU_CHAT_ZH.md`。这里不调用 xAI 模型 API。上下文是 Worker 按 binding、会话、线程根消息和发送人分开保存的历史，随 webhook 交给既有例程。
 

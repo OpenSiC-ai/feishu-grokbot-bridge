@@ -2,7 +2,7 @@
 
 这些文件保留当时的部署、验收和权限取舍，不是新用户的安装步骤。安装从 [README](../../README.md) 进 [docs/install/](../install/01-cloudflare.md)。已有部署的 Worker 切流、既有 Bot 例程和飞书权限补齐，也在那三份说明的升级节，不从本目录的早期权限写法开工。
 
-更早的说明里写过不要开通 `im:message.group_msg`，图片权限写的是 `im:resource:upload`，权限数也曾写成 11 项或 14 项。那是早期集合。现在的安装清单是 [飞书机器人说明](../install/03-feishu-bot.md) 里的 16 项，含 `task:attachment:read` 与 `task:attachment:write`。仍然不要开通更宽的 `im:message`，不要订阅 `task.task.update_tenant_v1`，也不要开通租户级、受限或旧版任务权限。
+更早的说明里写过不要开通 `im:message.group_msg`，图片权限写的是 `im:resource:upload`，权限数也曾写成 11 项、14 项或 16 项，工具数也曾写成 14 个。那是早期集合。现在的安装清单是 [飞书机器人说明](../install/03-feishu-bot.md) 里的 17 项 tenant 权限，含 `task:comment:read`、`task:attachment:read` 与 `task:tasklist:read`。MCP 工具是 16 个。仍然不要开通更宽的 `im:message`，不要勾选历史 v1 `task:task`，不要订阅 `task.task.update_tenant_v1`，也不要开通全租户任务特权。自定义分组和自定义字段的 v2 权限当前代码不调用。
 
 | 文件 | 当时在记什么 |
 | --- | --- |
