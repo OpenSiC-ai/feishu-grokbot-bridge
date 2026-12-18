@@ -73,7 +73,20 @@
 
 ### 4. 按顺序执行迁移
 
-迁移文件在 `worker/migrations/`，从 `0001_relay_schema.sql` 到 `0012_tasklist_patrol_snapshot.sql`，按文件名顺序。
+迁移文件在 `worker/migrations/`，按文件名顺序执行到最新的 `0012_tasklist_patrol_snapshot.sql`。不要停在更早的编号。顺序是：
+
+1. `0001_relay_schema.sql`
+2. `0002_placeholder_message.sql`
+3. `0003_thinking_reaction.sql`
+4. `0004_direct_targets.sql`
+5. `0005_status_notice.sql`（超时未回复扫尾要这张表）
+6. `0006_binding_settings.sql`
+7. `0007_binding_secret_ciphertext.sql`
+8. `0008_binding_plain_secrets.sql`
+9. `0009_binding_mcp_bearer.sql`
+10. `0010_binding_owner.sql`
+11. `0011_binding_owner_challenge.sql`
+12. `0012_tasklist_patrol_snapshot.sql`（小时级清单巡检的快照表 `tasklist_patrol_snapshot`）
 
 每个文件里用分号分开的语句，一次请求只发一条。去掉整行都是 `--` 注释的内容，不要把注释当 SQL。请求体是 `{ "sql": "<这一条语句>" }`，路径是 `POST .../d1/database/{database_id}/query`。
 
@@ -123,19 +136,27 @@ npm run build
 
 仓库里的 `connector/deploy-worker.sh init` 会故意不绑定 `RELAY_DB`。新安装不要用那个脚本代替上面的 PUT。
 
-### 7. 打开每分钟的 Cron
+### 7. 打开两条 Cron
 
 脚本存在之后：
 
 `PUT .../workers/scripts/{script_name}/schedules`
 
-请求体：
+请求体一次写上两条。这个 PUT 会替换该脚本的全部 Cron，不要只写其中一条：
 
 ```json
-[{ "cron": "* * * * *" }]
+[
+  { "cron": "* * * * *" },
+  { "cron": "0 * * * *" }
+]
 ```
 
-这是超时未回复时的扫尾，没有常驻进程。响应成功且结果里有这一条 cron 才算完成。失败就停：脚本已经在，但五分钟后的那句提醒不会跑。不要改用 `wrangler deploy` 去补 cron。
+| Cron | 作用 |
+| --- | --- |
+| `* * * * *` | 每分钟扫一次超时未回复。飞书入站叫醒之后大约五分钟仍没有回复、也没有 `feishu_skip_reply` 时，补一句提醒。没有常驻进程 |
+| `0 * * * *` | 全天每小时整点（0 分，24 小时）跑任务清单巡检。纯代码用各绑定自己的 `tenant_access_token` 发现可见清单，和 D1 `tasklist_patrol_snapshot` 比对。没有变化不推送。这一条也会顺带再扫一次超时提醒 |
+
+然后 `GET` 同一个 `.../schedules` 路径。响应里两条 cron 字符串都在，才算完成。少了 `0 * * * *`，清单巡检不会跑。少了 `* * * * *`，五分钟提醒只在整点顺带跑到。失败就停。不要改用 `wrangler deploy` 去补 cron。`worker/wrangler.toml` 里的 `[triggers]` 只是仓库模板，上传新脚本时不会自动带上，必须走这个 schedules 接口。
 
 ### 8. 绑到自定义域名
 
@@ -292,8 +313,14 @@ WHERE binding_id = ?
 ```
 
 6. 再对同一个自定义主机名请求一次 `GET /healthz`。四个开关应与更新前一致，除非用户正在做下一节。
+7. 确认 Cron。`GET .../schedules`。结果里必须同时有 `* * * * *` 和 `0 * * * *`。缺小时级那条时，用第 7 步「打开两条 Cron」的 PUT 把两条一起写上。不要只 PUT 一条，那会删掉另一条。不要用 `wrangler deploy` 补 cron。
+8. 确认清单巡检的表。对已有 D1 发一条只读查询：`SELECT 1 FROM tasklist_patrol_snapshot LIMIT 1`。表不存在就按「按顺序执行迁移」的方式，只补 `worker/migrations/0012_tasklist_patrol_snapshot.sql` 里的两条语句（`CREATE TABLE` 和 `CREATE INDEX`），一次请求一条。表已经在就不要再执行。不要 DROP，不要改已有列，不要 `wrangler d1 migrations apply --remote`。
 
-这次飞书任务接入不新增 D1 表，也不改写已有聊天行。`capabilities.chat_kind` 只是多了一个值 `task`，`chat_id` 写成 `task:<task_guid>`。已有的 `p2p` 和 `group` 行保持原样。不要为这次升级跑迁移，不要 DROP，不要改已有列。代码切到线上之后，回到飞书说明补齐任务权限（含 `task:attachment:read` 与 `task:attachment:write`）和事件 `task.task.update_user_access_v2`，发布版本，再由对应 Bot 调用 `feishu_task_setup`。没有附件读取权限时任务仍会派发，附件栏写暂时无法读取。这一步不打开真实收发开关，除非用户本来就要打开，并按下一节做。不要为这次升级改 D1，也不要改现网开关。
+单任务实时事件不新增表。`capabilities.chat_kind` 多了一个值 `task`，`chat_id` 写成 `task:<task_guid>`。巡检差异的 capability 使用已有行，`chat_kind` 存成 `tasklist`。已有的 `p2p` 和 `group` 行保持原样。
+
+代码切到线上之后，回到飞书说明补齐 17 项里缺的权限（至少含 `task:task:read`、`task:comment:read`、`task:attachment:read`、`task:tasklist:read`）和事件 `task.task.update_user_access_v2`，发布版本，再由对应 Bot 调用 `feishu_task_setup`。没有附件读取权限时任务仍会派发，附件栏写暂时无法读取。没有清单读取权限时，该机器人的巡检跳过。这一步不打开真实收发开关，除非用户本来就要打开，并按下一节做。不要为这次升级改现网开关。
+
+`wrangler deploy` 会按本地 `wrangler.toml` 重写脚本。那份文件里的 `[vars]` 会盖掉生产开关，`database_id` 仍是占位符，`[observability] enabled = true` 也会改掉现网日志设置。`--keep-vars` 只保留明文和 JSON 绑定，不管 observability 和 logpush。Versions API 的 `bindings_inherit=strict` 只替换模块，绑定按名字继承，所以切流走那条路径。
 
 `inherit` 会原样留下现网明文。代码里的 2 小时默认只在 `RELAY_CAPABILITY_TTL_MS` 这个变量不存在时生效。若第 2 步看到该明文仍是 `900000`，这一条不要 inherit，在同一次 metadata 里改成：
 
@@ -305,9 +332,24 @@ WHERE binding_id = ?
 
 `connector/deploy-worker.sh pilot-update` 会 inherit `GET /settings` 返回的每一个名字，不会把 `900000` 改成 `7200000`。现网仍是这个旧明文时，不要用该脚本完成这次切流，按上面的 API 自己写 metadata。现网没有这个名字，或已经是 `7200000` 时，该脚本走的是同一条 versions 路径。不要对不是这次新建、用户也没有点名要更新的脚本执行更新。
 
+## 生产开关对实时事件和清单巡检
+
+四个开关决定会不会真的打到飞书或叫醒例程。`RELAY_LIVE_UNTIL_MS` 即使还在绑定里，也不再关窗。健康检查里的 `live_window_open: true` 是旧字段，不控制流量。
+
+| 开关 | 聊天入站和 `feishu.task` | 整点清单巡检 |
+| --- | --- | --- |
+| `RELAY_DRY_RUN=true` | 强制把派发和飞书出站都关掉，不管下面两个 live 写成什么 | 出站被强制关闭，巡检整段跳过：不读清单，不推送 |
+| `RELAY_FEISHU_EGRESS_LIVE=false` | 不向飞书发消息、不加表情、不写任务评论 | 不读飞书清单。快照保持原样 |
+| `RELAY_GROK_DISPATCH_LIVE=false` | 飞书事件可以进中转，但不会 POST 到例程 | 出站开着时仍会读清单并写快照。差异会被记成已通知，例程却不会跑。不要只开出站来预热巡检 |
+| 三个都按下一节打开 | 单聊、群 @、任务实时事件会叫醒例程；回复和评论会发回飞书 | 有差异才 POST 一条 `feishu.tasklist_patrol`。没有差异不推送，例程不跑，不消耗模型 Token |
+| `ENABLE_PILOT_SYNTHETIC_INGRESS` | 只控制合成入站路由。保持 `false` | 不参与巡检 |
+| `RELAY_LIVE_UNTIL_MS` | 不门控 | 不门控。派发函数收到这个值也会忽略 |
+
+巡检表还没建时，即使三个收发开关都开着，这一小时也会跳过并在日志里留下 `tasklist_patrol_store_unavailable`。先补 `0012`，再指望整点推送。
+
 ## 打开真实收发
 
-默认四个开关保持关闭：飞书可以把网址校验打进来，但中转不会把消息派发给例程，也不会向飞书发消息。代码在 `RELAY_DRY_RUN=true` 时会强制关掉派发和出站，所以三个值要在同一次版本里一起改。
+默认四个开关保持关闭：飞书可以把网址校验打进来，但中转不会把消息派发给例程，也不会向飞书发消息，整点巡检也不会读清单。代码在 `RELAY_DRY_RUN=true` 时会强制关掉派发和出站，所以三个值要在同一次版本里一起改。不要只开 `RELAY_FEISHU_EGRESS_LIVE`。
 
 只在下面全部成立时才做，否则停：
 
@@ -334,6 +376,7 @@ WHERE binding_id = ?
 | 脚本已经存在 | 第一次创建的第 2 步 | 不要 PUT 覆盖 |
 | `npm run build` 要真的部署 | 打包这一步 | 不要去掉 `--dry-run` |
 | PUT 失败 | 脚本创建 | 不要删脚本重试，除非用户确认删的是这次失败的新脚本 |
+| schedules 里缺少 `* * * * *` 或 `0 * * * *` | 第 7 步或升级的 Cron 确认 | 不要只 PUT 一条 cron，不要 `wrangler deploy` |
 | 迁移中途 SQL 失败 | 失败的那一条语句 | 不要 DROP，不要跳过后面的文件 |
 | 账号里没有 active zone，或主机名不属于其中 | 第 8 步 | 不要创建 zone，不要购买域名，不要改用 `workers.dev` |
 | 主机名已绑在别的 Worker 上，或 PUT 域名失败 | 第 8 步 | 不要删用户原有 DNS，不要改用 `workers.dev` |

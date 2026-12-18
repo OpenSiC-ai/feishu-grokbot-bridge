@@ -30,9 +30,9 @@ https://<自定义主机名>/feishu/<binding_id>/events
 
 ## 权限
 
-在权限管理里开通下面 16 项，然后随版本发布。不要再开通更宽的 `im:message`。不要订阅租户级任务事件 `task.task.update_tenant_v1`。不要开通租户级权限、受限权限或旧版任务权限。
+在权限管理里开通下面 17 项 **tenant** 权限，然后随版本发布。这 17 项对应当前 Worker 实际调用的接口。权限类型选 tenant，不要改成只给用户身份的 user 权限。`tenant_access_token` 没有租户管理员特权，它只能访问这个应用自己被授权看到的任务。
 
-| 权限 | 用途 |
+| 权限 | 代码用在哪里 |
 | --- | --- |
 | `contact:contact.base:readonly` | 按姓名找人时读取通讯录范围 |
 | `contact:user.base:readonly` | 读取用户姓名 |
@@ -45,15 +45,42 @@ https://<自定义主机名>/feishu/<binding_id>/events
 | `im:message:readonly` | 读取被回复的那条消息 |
 | `im:message:send_as_bot` | 以机器人身份发消息 |
 | `im:resource` | 上传图片或文件并在回复里显示。飞书已不再接受旧权限 `im:resource:upload`，不要改开 `im:message` |
-| `task:task:write` | 注册任务智能体，读写、更新、完成任务，并写执行步骤。`write` 不能代替下面的 `read` |
-| `task:task:read` | 订阅 `task.task.update_user_access_v2`，以及调用任务订阅接口。必须单独开通 |
-| `task:comment:write` | 发任务评论，并列出评论 |
-| `task:attachment:read` | 列出任务附件并读取单个附件，取得约 3 分钟有效的临时下载链接。没有这项时，任务仍会派发，附件栏写暂时无法读取。`write` 不能代替这项 |
-| `task:attachment:write` | 上传或修改任务附件。本中转当前只读附件，不调用写入接口。仍随版本开通，供应用侧保留写入能力 |
+| `task:task:read` | 读取任务详情。订阅 `task.task.update_user_access_v2` 和调用任务订阅接口也要它。必须单独开通 |
+| `task:task:write` | 注册任务智能体、更新标题和描述、完成或重新打开、写执行步骤。`write` 不能代替上面的 `read` |
+| `task:comment:read` | 列出任务评论（`GET /open-apis/task/v2/comments`）。巡检也靠它判断有没有新评论 |
+| `task:comment:write` | 发评论和回复某一条评论。不能代替 `task:comment:read`，也不能代替 `task:task:read` |
+| `task:attachment:read` | 列出任务附件并读取单个附件，取得约 3 分钟有效的临时下载链接。没有这项时，任务仍会派发，附件栏写暂时无法读取 |
+| `task:tasklist:read` | 发现当前应用能看见的任务清单，并列出清单里的任务。整点巡检和 `feishu_tasklist_list`、`feishu_tasklist_list_tasks` 都靠它。没有这项时，该机器人的巡检记日志后跳过，不推送 |
 
-仓库里更早的安装说明写过「不要加 `im:message.group_msg`」，图片权限写的是 `im:resource:upload`，权限数也曾写成 11 项或 14 项。那是更早的集合。这次按上面 16 项开通。仍然不要开通 `im:message`，不要订 `task.task.update_tenant_v1`，也不要开通租户级权限、受限权限或旧版任务权限。页面上若只有更宽的 `im:message` 而找不到表里的某一项，停下来告诉用户缺的是哪一项，不要用 `im:message` 代替。
+仓库里更早的安装说明写过「不要加 `im:message.group_msg`」，图片权限写的是 `im:resource:upload`，权限数也曾写成 11 项、14 项或 16 项。那是更早的集合。这次按上面 17 项开通。
 
-开通或改动这 16 项之后，必须重新创建版本并发布。不发布，新权限不会在飞书侧生效。只在权限管理里勾选，不算完成。
+### 不要勾选
+
+下面这些会出现在同一页上，不要勾。
+
+| 不要勾 | 原因 |
+| --- | --- |
+| `im:message` | 比上面的分项更宽。页面上找不到表里的某一项时，停下来告诉用户缺的是哪一项，不要用 `im:message` 代替 |
+| `im:chat`、`im:chat:read` | 列群和读群名用的是 `im:chat:readonly` |
+| `im:resource:upload` | 已停用。图片用 `im:resource` |
+| 历史 v1 `task:task` | 权限名带「历史版本」，全称是「查看、创建、编辑和删除飞书任务（历史版本）」。它是 v1 接口的权限，不能调用现在的 v2 接口。同页上的 `task:task:readonly` 也是旧权限，不要勾 |
+| `task.task.update_tenant_v1` | 这是租户级事件，不是权限。不要订阅。本中转只订 `task.task.update_user_access_v2` |
+| 全租户任务特权 | 任何「以应用身份读取租户内全部任务」或把应用当成租户管理员的权限都不要开。清单旁观靠把清单共享给机器人所在的群，不靠特权扫全租户 |
+| `task:attachment:write` | 当前代码只读附件，不调用上传或修改附件的接口。它不能代替 `task:attachment:read` |
+| `task:tasklist:write` | 当前代码不创建、不改清单成员。能编辑清单里的任务，靠的是客户端把该清单共享为「可编辑」，再加上 `task:task:write` |
+
+### 自定义分组和自定义字段
+
+任务 v2 还有这四项。当前 Worker 不调用自定义分组或自定义字段接口，旁观清单、读任务、改标题和描述、评论、附件和完成状态都不依赖它们。不要为了「把任务权限勾全」去开它们，也不要用它们代替上面的 `task:task:read` 或 `task:tasklist:read`。
+
+| 权限 | 飞书侧含义 | 本仓库 |
+| --- | --- | --- |
+| `task:section:read` | 查看自定义分组 | 不调用 |
+| `task:section:write` | 创建、编辑、删除自定义分组 | 不调用 |
+| `task:custom_field:read` | 读取自定义字段 | 不调用 |
+| `task:custom_field:write` | 创建、编辑自定义字段 | 不调用 |
+
+开通或改动那 17 项之后，必须重新创建版本并发布。不发布，新权限不会在飞书侧生效。只在权限管理里勾选，不算完成。
 
 群里没有 @ 这个机器人的消息，中转会应答飞书但不会叫醒例程。这份说明不包含「响应群里全部消息」的设置。
 
@@ -64,7 +91,7 @@ https://<自定义主机名>/feishu/<binding_id>/events
 1. 打开 [飞书开放平台](https://open.feishu.cn/app)，创建企业自建应用。一个飞书应用只配一条绑定、一个既有 Grok Bot。
 2. 在「凭证与基础信息」记下 App ID。App Secret 只留在页面上，供稍后写入 D1 的 `app_secret`。不要截图。
 3. 在应用能力里打开机器人。
-4. 按上一节开通那 16 项权限。不要开通 `im:message`。不要开通 `task.task.update_tenant_v1`。不要开通租户级、受限或旧版任务权限。
+4. 按上一节开通那 17 项 tenant 权限。不要开通 `im:message`。不要勾选历史 v1 `task:task`。不要订阅 `task.task.update_tenant_v1`。不要开通全租户任务特权，也不要改开自定义分组或自定义字段权限来代替表里的任务权限。
 5. 打开「事件与回调」，订阅方式选「将事件发送至开发者服务器」。不要选长连接，这份中转没有飞书长连接。
 6. 在加密策略里生成 Encrypt Key 和 Verification Token。先不要填请求地址，先不要保存 URL。
 7. 设置可用范围：选上需要和这个机器人说话的人。范围是空的，就没有人能把消息发给它。这是飞书应用自己的可用范围，不是另外做一个多用户设置界面。
@@ -76,13 +103,25 @@ https://<自定义主机名>/feishu/<binding_id>/events
 13. 权限或可用范围若在首次发布之后又改过，必须再创建一次版本并发布。不发布，新权限不会在飞书侧生效。
 14. 版本已经发布、真实收发开关按 Cloudflare 说明打开之后，让对应的 Grok Bot 调用一次 `feishu_task_setup`。它会注册任务智能体并订阅任务变更。重复调用是安全的。出站还关着时这一步会失败，不要把它当成权限没配好。
 
+## 让机器人看见人与人之间的项目任务
+
+实时事件和整点巡检看见的不是同一类任务。
+
+`task.task.update_user_access_v2` 只在本应用是该任务的负责人或关注人时推到中转。飞书客户端的「添加关注人」不能选择机器人，所以不能靠关注人让机器人旁观别人的项目任务。若某一条任务需要即时推送，而负责人选择器允许把机器人加为负责人之一，可以和人类负责人并存。机器人已经是负责人的任务，整点巡检只更新快照，不再推一份差异，避免和实时事件重复。
+
+要让机器人看见并处理一整份项目任务清单，在飞书客户端打开该清单，把清单共享给这个机器人已经加入的项目群，协作角色选「可编辑」。可编辑的协作成员可以查看、修改和评论清单里的任务。选「可阅读」时只能查看和评论，改标题、描述或完成状态会因数据权限失败。共享之后，中转用该机器人自己的 `tenant_access_token` 发现这份清单，不需要在 D1 或配置里手写「清单 GUID ↔ 机器人」对照表。客户端若允许把机器人本身加为清单协作成员，角色同样选「可编辑」，效果与共享给它所在的群相同。
+
+清单共享不会把机器人写成每条任务的关注人，因此这些任务通常不会逐条触发 `feishu.task`。变化在每小时整点合并成一条 `feishu.tasklist_patrol`。
+
 ## 已有飞书应用
 
-应用已经发布、但权限还是更早的较小集合时，对照上面 16 项补齐。入站补群名、按群名发消息和 `feishu_list_chats` 都要已发布的 `im:chat:readonly`。缺了它，列群和按群名发送会因权限失败，入站仍会派发，只是信封里没有 `feishu.chat_name`。飞书任务还要已发布的 `task:task:write`、`task:task:read`、`task:comment:write`、`task:attachment:read`、`task:attachment:write`。`task:task:write` 不能代替 `task:task:read`。`task:attachment:write` 不能代替 `task:attachment:read`。没有附件读取权限时，任务入站仍会派发，附件栏写暂时无法读取。
+应用已经发布、但权限还是更早的较小集合时，对照上面 17 项补齐。入站补群名、按群名发消息和 `feishu_list_chats` 都要已发布的 `im:chat:readonly`。缺了它，列群和按群名发送会因权限失败，入站仍会派发，只是信封里没有 `feishu.chat_name`。飞书任务还要已发布的 `task:task:read`、`task:task:write`、`task:comment:read`、`task:comment:write`、`task:attachment:read`、`task:tasklist:read`。`task:task:write` 不能代替 `task:task:read`。`task:comment:write` 不能代替 `task:comment:read`。`task:attachment:write` 不能代替 `task:attachment:read`，而且当前代码不调用附件写入。没有附件读取权限时，任务入站仍会派发，附件栏写暂时无法读取。没有 `task:tasklist:read` 时，巡检跳过该机器人。若以前勾过历史 v1 `task:task` 或全租户任务特权，取消勾选后再发布，不要留着代替 v2 权限。
 
-事件订阅补上 `task.task.update_user_access_v2`，请求地址仍是原来的 `/feishu/<binding_id>/events`。不要改成长连接，不要订阅 `task.task.update_tenant_v1`。不要为了附件改开租户级、受限或旧版任务权限。
+事件订阅补上 `task.task.update_user_access_v2`，请求地址仍是原来的 `/feishu/<binding_id>/events`。不要改成长连接，不要订阅 `task.task.update_tenant_v1`。
 
-补齐后重新创建版本并发布。只保存权限管理页面不够。不要为了补群名、任务或附件开通 `im:message`。发布停在等待管理员时，停下来告诉用户。发布完成并且出站已经打开后，让这个应用对应的 Bot 调用一次 `feishu_task_setup`。这次升级不改 D1，也不需要迁移。
+补齐后重新创建版本并发布。只保存权限管理页面不够。不要为了补群名、任务、附件或清单开通 `im:message`。发布停在等待管理员时，停下来告诉用户。发布完成并且出站已经打开后，让这个应用对应的 Bot 调用一次 `feishu_task_setup`。清单巡检还要 D1 表 `tasklist_patrol_snapshot`，迁移在 [01-cloudflare.md](01-cloudflare.md)，不要在飞书后台做。
+
+要旁观已有项目任务时，按上一节把清单共享给该机器人所在的项目群，角色选「可编辑」。不要在「添加关注人」里找机器人。
 
 这一步同样只在用户自己的浏览器里登录开放平台。不要在 Bot 所用的远程或共用电脑上登录飞书账号。
 
