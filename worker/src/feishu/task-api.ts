@@ -6,6 +6,9 @@ const TASK_GUID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{7,99}$/;
 const RAW_ID_PREFIX = /^(ou_|oc_|om_|on_|cli_|ud_)/i;
 /** Platform no-permission, and the task v2 variant used when attachment scope is missing. */
 export const TASK_ATTACHMENT_PERMISSION_CODES = new Set([99991672, 1470403]);
+/** Same permission family for tasklist reads. 99991663 is the app-scope denial used by other Feishu APIs. */
+export const TASK_PERMISSION_CODES = new Set([99991663, 99991672, 1470403]);
+const PAGE_TOKEN_RE = /^[A-Za-z0-9._~-]{1,256}$/;
 const COMMENT_ID_RE = /^[0-9]{1,20}$/;
 const STEP_TIME_RE = /^[0-9]{1,16}$/;
 
@@ -13,6 +16,7 @@ export type TaskApiError =
   | "feishu_egress_not_configured"
   | "feishu_token_failed"
   | "feishu_api_error"
+  | "feishu_permission_denied"
   | "feishu_rate_limited"
   | "feishu_reply_unknown";
 
@@ -28,6 +32,12 @@ export type FeishuTaskDetail = {
   summary: string;
   description: string;
   completed: boolean;
+  /** Raw completed_at. "0" when the task is open. */
+  completedAt: string;
+  /** Raw updated_at milliseconds, or empty when the payload omitted it. */
+  updatedAt: string;
+  /** Raw due timestamp milliseconds, or empty when unset. */
+  dueTimestamp: string;
   start?: string;
   due?: string;
   url?: string;
@@ -35,6 +45,20 @@ export type FeishuTaskDetail = {
   agentTaskProgress?: string;
   members: TaskMember[];
   creator?: TaskMember;
+};
+
+export type FeishuTasklist = {
+  guid: string;
+  name: string;
+  url?: string;
+};
+
+export type FeishuTasklistTask = {
+  taskGuid: string;
+  summary: string;
+  completed: boolean;
+  due?: string;
+  url?: string;
 };
 
 export type TaskComment = {
@@ -112,6 +136,45 @@ export class FeishuTaskSession {
     const task = readTaskDetail(loaded.data, taskGuid);
     if (!task) return { ok: false, error: "feishu_api_error" };
     return { ok: true, task };
+  }
+
+  async listTasklists(args: {
+    pageSize: number;
+    pageToken?: string;
+  }): Promise<
+    { ok: true; tasklists: FeishuTasklist[]; hasMore: boolean; pageToken?: string } | { ok: false; error: TaskApiError }
+  > {
+    const size = Math.min(50, Math.max(1, Math.floor(args.pageSize)));
+    const query = new URLSearchParams({ page_size: String(size), user_id_type: "open_id" });
+    if (args.pageToken) query.set("page_token", args.pageToken);
+    const loaded = await this.callObserved("GET", `/open-apis/task/v2/tasklists?${query.toString()}`, undefined, false);
+    if (!loaded.ok) return loaded;
+    const page = readPage(loaded.data);
+    return { ok: true, tasklists: readTasklists(loaded.data).slice(0, size), ...page };
+  }
+
+  async listTasklistTasks(args: {
+    tasklistGuid: string;
+    completed?: boolean;
+    pageSize: number;
+    pageToken?: string;
+  }): Promise<
+    { ok: true; tasks: FeishuTasklistTask[]; hasMore: boolean; pageToken?: string } | { ok: false; error: TaskApiError }
+  > {
+    if (!isTaskGuid(args.tasklistGuid)) return { ok: false, error: "feishu_api_error" };
+    const size = Math.min(50, Math.max(1, Math.floor(args.pageSize)));
+    const query = new URLSearchParams({ page_size: String(size), user_id_type: "open_id" });
+    if (args.completed !== undefined) query.set("completed", args.completed ? "true" : "false");
+    if (args.pageToken) query.set("page_token", args.pageToken);
+    const loaded = await this.callObserved(
+      "GET",
+      `/open-apis/task/v2/tasklists/${encodeURIComponent(args.tasklistGuid)}/tasks?${query.toString()}`,
+      undefined,
+      false
+    );
+    if (!loaded.ok) return loaded;
+    const page = readPage(loaded.data);
+    return { ok: true, tasks: readTasklistTasks(loaded.data).slice(0, size), ...page };
   }
 
   async listComments(
@@ -253,7 +316,19 @@ export class FeishuTaskSession {
     return { ok: true, token: fetched.token };
   }
 
+  /** Existing task tools keep permission failures as feishu_api_error. */
   private async call(
+    method: string,
+    path: string,
+    body: unknown,
+    mutation: boolean
+  ): Promise<{ ok: true; data: unknown } | { ok: false; error: TaskApiError }> {
+    const loaded = await this.callObserved(method, path, body, mutation);
+    if (!loaded.ok && loaded.error === "feishu_permission_denied") return { ok: false, error: "feishu_api_error" };
+    return loaded;
+  }
+
+  private async callObserved(
     method: string,
     path: string,
     body: unknown,
@@ -281,6 +356,7 @@ export class FeishuTaskSession {
       return { ok: false, error: mutation ? "feishu_reply_unknown" : "feishu_api_error" };
     }
     if (response.status === 429) return { ok: false, error: "feishu_rate_limited" };
+    if (response.status === 403) return { ok: false, error: "feishu_permission_denied" };
     if (response.status >= 500 || response.status === 408) {
       return { ok: false, error: mutation ? "feishu_reply_unknown" : "feishu_api_error" };
     }
@@ -290,8 +366,8 @@ export class FeishuTaskSession {
     } catch {
       return { ok: false, error: mutation ? "feishu_reply_unknown" : "feishu_api_error" };
     }
-    if (typeof payload.code === "number" && TASK_ATTACHMENT_PERMISSION_CODES.has(payload.code)) {
-      return { ok: false, error: "feishu_api_error" };
+    if (typeof payload.code === "number" && TASK_PERMISSION_CODES.has(payload.code)) {
+      return { ok: false, error: "feishu_permission_denied" };
     }
     if (payload.code !== 0) return { ok: false, error: "feishu_api_error" };
     return { ok: true, data: payload.data };
@@ -320,15 +396,18 @@ function readTaskDetail(data: unknown, taskGuid: string): FeishuTaskDetail | und
   if (Object.keys(task).length === 0) return undefined;
   const summary = readPlain(task.summary, 1_000);
   const description = readPlain(task.description, 4_000);
-  const completedAt = readPlain(task.completed_at, 32);
   const url = usableTaskUrl(task.url);
   const status = readPlain(task.agent_task_status, 200);
   const progress = readPlain(task.agent_task_progress, 200);
+  const completedRaw = readCompletedAt(task.completed_at);
   return {
     taskGuid,
     summary,
     description,
-    completed: completedAt.length > 0 && completedAt !== "0",
+    completed: completedRaw !== "0",
+    completedAt: completedRaw,
+    updatedAt: readStamp(task.updated_at) ?? "",
+    dueTimestamp: readDueTimestamp(task.due),
     start: formatTaskTime(task.start),
     due: formatTaskTime(task.due),
     url,
@@ -478,6 +557,87 @@ function readPlain(value: unknown, max: number): string {
   if (typeof value !== "string") return "";
   const trimmed = value.trim();
   return trimmed.length > max ? trimmed.slice(0, max) : trimmed;
+}
+
+export function safePageToken(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!PAGE_TOKEN_RE.test(trimmed) || RAW_ID_PREFIX.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+export function readDueTimestamp(value: unknown): string {
+  const stamp =
+    typeof value === "string" || typeof value === "number"
+      ? String(value).trim()
+      : readPlain(readObject(value).timestamp, 32);
+  if (!stamp || stamp === "0" || !/^[0-9]{11,16}$/.test(stamp)) return "";
+  return stamp;
+}
+
+export function safePublicLabel(value: unknown, max: number, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const stripped = value.replace(/(ou_|oc_|om_|on_|ud_|cli_)[A-Za-z0-9_-]{4,64}/gi, "").trim().replace(/\s+/g, " ");
+  if (!stripped) return fallback;
+  return stripped.length > max ? stripped.slice(0, max) : stripped;
+}
+
+function readCompletedAt(value: unknown): string {
+  const stamp = readStamp(value);
+  return stamp ?? "0";
+}
+
+function readPage(data: unknown): { hasMore: boolean; pageToken?: string } {
+  const row = readObject(data);
+  const token = safePageToken(row.page_token);
+  const hasMore = row.has_more === true && Boolean(token);
+  return { hasMore, ...(token && hasMore ? { pageToken: token } : {}) };
+}
+
+function readTasklists(data: unknown): FeishuTasklist[] {
+  const items = readObject(data).items;
+  if (!Array.isArray(items)) return [];
+  const lists: FeishuTasklist[] = [];
+  for (const item of items.slice(0, 50)) {
+    const row = readObject(item);
+    const guid = typeof row.guid === "string" ? row.guid.trim() : "";
+    if (!isTaskGuid(guid)) continue;
+    const url = safeTasklistUrl(row.url);
+    lists.push({
+      guid,
+      name: safePublicLabel(row.name, 200, "未命名清单"),
+      ...(url ? { url } : {}),
+    });
+  }
+  return lists;
+}
+
+function readTasklistTasks(data: unknown): FeishuTasklistTask[] {
+  const items = readObject(data).items;
+  if (!Array.isArray(items)) return [];
+  const tasks: FeishuTasklistTask[] = [];
+  for (const item of items.slice(0, 50)) {
+    const row = readObject(item);
+    const taskGuid = typeof row.guid === "string" ? row.guid.trim() : "";
+    if (!isTaskGuid(taskGuid)) continue;
+    const completedRaw = readCompletedAt(row.completed_at);
+    const due = formatTaskTime(row.due);
+    const url = safeTasklistUrl(row.url);
+    tasks.push({
+      taskGuid,
+      summary: safePublicLabel(row.summary, 1_000, "无标题"),
+      completed: completedRaw !== "0",
+      ...(due ? { due } : {}),
+      ...(url ? { url } : {}),
+    });
+  }
+  return tasks;
+}
+
+function safeTasklistUrl(value: unknown): string | undefined {
+  const url = usableTaskUrl(value);
+  if (!url || RAW_ID_IN_TEXT.test(url)) return undefined;
+  return url;
 }
 
 export function usableTaskUrl(value: unknown): string | undefined {

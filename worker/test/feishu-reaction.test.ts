@@ -576,7 +576,8 @@ describe("status quote replies", () => {
 
   it("declares a one-minute cron and no error emoji constant", () => {
     const toml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
-    expect(toml).toContain('crons = ["* * * * *"]');
+    expect(toml).toContain('"* * * * *"');
+    expect(toml).toContain('"0 * * * *"');
     const reaction = readFileSync(new URL("../src/feishu/reaction.ts", import.meta.url), "utf8");
     expect(reaction).not.toContain("CrossMark");
     expect(reaction).not.toContain("FAILURE_EMOJI");

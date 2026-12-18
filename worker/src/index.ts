@@ -14,6 +14,7 @@ import {
   validatePilotIngressBody,
   type PilotIngressBody,
 } from "./pilot/scope";
+import { TASKLIST_PATROL_CRON } from "./feishu/tasklist-patrol";
 import { RelayOrchestrator } from "./relay/orchestrator";
 import { D1RelayStore } from "./store/d1-store";
 
@@ -163,8 +164,11 @@ export default {
     return new Response("not_found", { status: 404 });
   },
 
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const config = await loadRelayConfig(env);
     scheduleTimeoutSweep(env, ctx, config);
+    if (controller.cron === TASKLIST_PATROL_CRON) {
+      ctx.waitUntil(createOrchestrator(env, ctx, config).patrolFeishuTasklists());
+    }
   },
 } satisfies ExportedHandler<Env>;

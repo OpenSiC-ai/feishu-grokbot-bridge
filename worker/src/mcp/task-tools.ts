@@ -1,6 +1,6 @@
 import { fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
 import type { RelayConfig } from "../config";
-import { isAttachmentGuid, isCommentId, isTaskGuid } from "../feishu/task-api";
+import { isAttachmentGuid, isCommentId, isTaskGuid, safePageToken } from "../feishu/task-api";
 import { resolveDirectSendCaller } from "../http/auth";
 import type { RelayOrchestrator } from "../relay/orchestrator";
 import { forbiddenDirectCallerFields } from "../relay/direct-target";
@@ -213,6 +213,43 @@ export function readTaskAppendStepsArgs(raw: Record<string, unknown> | undefined
   return { ok: true, taskGuid, steps, mcpBearer: bearer(raw) };
 }
 
+export function readTasklistListArgs(
+  raw: Record<string, unknown> | undefined
+): { ok: true; pageSize?: number; pageToken?: string; mcpBearer?: unknown } | ToolError {
+  const gate = gateTaskArgs(raw, ["page_size", "page_token", "mcp_bearer"]);
+  if (!gate.ok) return gate;
+  const page = readPageArgs(raw);
+  if (!page.ok) return page;
+  return {
+    ok: true,
+    ...(page.pageSize !== undefined ? { pageSize: page.pageSize } : {}),
+    ...(page.pageToken ? { pageToken: page.pageToken } : {}),
+    mcpBearer: bearer(raw),
+  };
+}
+
+export function readTasklistTasksArgs(
+  raw: Record<string, unknown> | undefined
+): { ok: true; tasklistGuid: string; completed?: boolean; pageSize?: number; pageToken?: string; mcpBearer?: unknown } | ToolError {
+  const gate = gateTaskArgs(raw, ["tasklist_guid", "completed", "page_size", "page_token", "mcp_bearer"]);
+  if (!gate.ok) return gate;
+  const tasklistGuid = readGuid(raw?.tasklist_guid);
+  if (!tasklistGuid) return { ok: false, error: "feishu_task_target_invalid" };
+  if (raw && Object.prototype.hasOwnProperty.call(raw, "completed") && typeof raw.completed !== "boolean") {
+    return { ok: false, error: "invalid_task_args" };
+  }
+  const page = readPageArgs(raw);
+  if (!page.ok) return page;
+  return {
+    ok: true,
+    tasklistGuid,
+    ...(typeof raw?.completed === "boolean" ? { completed: raw.completed } : {}),
+    ...(page.pageSize !== undefined ? { pageSize: page.pageSize } : {}),
+    ...(page.pageToken ? { pageToken: page.pageToken } : {}),
+    mcpBearer: bearer(raw),
+  };
+}
+
 export function readTaskSetupArgs(
   raw: Record<string, unknown> | undefined
 ): { ok: true; mcpBearer?: unknown } | ToolError {
@@ -420,6 +457,52 @@ export function registerFeishuTaskTools(
     },
     async (raw) => toolResult(await callSetup(orchestrator, callerBindingId, config, raw as Record<string, unknown>))
   );
+
+  server.registerTool(
+    "feishu_tasklist_list",
+    {
+      description:
+        "列出当前绑定的飞书应用有权限看到的任务清单。page_size 省略时为 20，最大 50。page_token 用来翻页。返回 guid、name、url 和是否还有下一页。不返回 open_id、成员或创建者。认人与 feishu_send_direct 相同，用 mcp_bearer。出站关闭时不会访问飞书。需要已发布的 task:tasklist:read。",
+      inputSchema: fromJsonSchema<{ page_size?: number; page_token?: string; mcp_bearer?: string }>({
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          page_size: { type: "number", description: "1 到 50。省略为 20。" },
+          page_token: { type: "string", description: "上一页返回的 page_token。省略则从第一页开始。" },
+          ...BEARER,
+        },
+      }),
+    },
+    async (raw) => toolResult(await callTasklists(orchestrator, callerBindingId, config, raw as Record<string, unknown>))
+  );
+
+  server.registerTool(
+    "feishu_tasklist_list_tasks",
+    {
+      description:
+        "按 tasklist_guid 列出该清单里的任务摘要。completed 省略时不按完成状态过滤；false 只看未完成，true 只看已完成。page_size 省略时为 20，最大 50。返回 task_guid、标题、是否完成、截止时间和链接。不返回 open_id 或成员。认人与 feishu_send_direct 相同，用 mcp_bearer。出站关闭时不会访问飞书。",
+      inputSchema: fromJsonSchema<{
+        tasklist_guid: string;
+        completed?: boolean;
+        page_size?: number;
+        page_token?: string;
+        mcp_bearer?: string;
+      }>({
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          tasklist_guid: { type: "string", description: "飞书任务清单 GUID。不要填 open_id、chat_id 或 task_guid。" },
+          completed: { type: "boolean", description: "省略则不过滤。false 只看未完成，true 只看已完成。" },
+          page_size: { type: "number", description: "1 到 50。省略为 20。" },
+          page_token: { type: "string", description: "上一页返回的 page_token。" },
+          ...BEARER,
+        },
+        required: ["tasklist_guid"],
+      }),
+    },
+    async (raw) =>
+      toolResult(await callTasklistTasks(orchestrator, callerBindingId, config, raw as Record<string, unknown>))
+  );
 }
 
 function toolResult(result: { ok: boolean }): { content: Array<{ type: "text"; text: string }>; isError: boolean } {
@@ -562,6 +645,42 @@ async function callSteps(
   });
 }
 
+async function callTasklists(
+  orchestrator: RelayOrchestrator,
+  callerBindingId: string,
+  config: RelayConfig,
+  raw: Record<string, unknown> | undefined
+) {
+  const parsed = readTasklistListArgs(raw);
+  if (!parsed.ok) return parsed;
+  const identity = resolveDirectSendCaller({ headerBindingId: callerBindingId, bodyBearer: parsed.mcpBearer, config });
+  if (!identity.ok) return { ok: false as const, error: identity.error };
+  return orchestrator.listFeishuTasklists({
+    bindingId: identity.bindingId,
+    pageSize: parsed.pageSize,
+    pageToken: parsed.pageToken,
+  });
+}
+
+async function callTasklistTasks(
+  orchestrator: RelayOrchestrator,
+  callerBindingId: string,
+  config: RelayConfig,
+  raw: Record<string, unknown> | undefined
+) {
+  const parsed = readTasklistTasksArgs(raw);
+  if (!parsed.ok) return parsed;
+  const identity = resolveDirectSendCaller({ headerBindingId: callerBindingId, bodyBearer: parsed.mcpBearer, config });
+  if (!identity.ok) return { ok: false as const, error: identity.error };
+  return orchestrator.listFeishuTasklistTasks({
+    bindingId: identity.bindingId,
+    tasklistGuid: parsed.tasklistGuid,
+    completed: parsed.completed,
+    pageSize: parsed.pageSize,
+    pageToken: parsed.pageToken,
+  });
+}
+
 async function callSetup(
   orchestrator: RelayOrchestrator,
   callerBindingId: string,
@@ -585,6 +704,25 @@ function gateTaskArgs(raw: Record<string, unknown> | undefined, allowed: string[
 function bearer(raw: Record<string, unknown> | undefined): unknown {
   if (!raw || !Object.prototype.hasOwnProperty.call(raw, "mcp_bearer")) return undefined;
   return raw.mcp_bearer;
+}
+
+function readPageArgs(
+  raw: Record<string, unknown> | undefined
+): { ok: true; pageSize?: number; pageToken?: string } | ToolError {
+  let pageSize: number | undefined;
+  if (raw && Object.prototype.hasOwnProperty.call(raw, "page_size")) {
+    const value = raw.page_size;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 50) {
+      return { ok: false, error: "invalid_task_args" };
+    }
+    pageSize = value;
+  }
+  let pageToken: string | undefined;
+  if (raw && Object.prototype.hasOwnProperty.call(raw, "page_token")) {
+    pageToken = safePageToken(raw.page_token);
+    if (!pageToken) return { ok: false, error: "invalid_task_args" };
+  }
+  return { ok: true, ...(pageSize !== undefined ? { pageSize } : {}), ...(pageToken ? { pageToken } : {}) };
 }
 
 function readGuid(value: unknown): string | undefined {

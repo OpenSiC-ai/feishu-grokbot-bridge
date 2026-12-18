@@ -129,7 +129,34 @@ export interface RelayStore {
    * The attempt that reaches the limit locks the code.
    */
   recordOwnerCodeFailure(bindingId: string, nowMs: number, maxAttempts: number): Promise<"wrong" | "locked" | "closed">;
+
+  /** False when migration 0012 is not on this database yet. Callers skip the patrol. */
+  tasklistPatrolReady(): Promise<boolean>;
+  listTaskPatrolSnapshots(bindingId: string): Promise<TaskPatrolSnapshot[]>;
+  getTaskPatrolSnapshot(bindingId: string, taskGuid: string): Promise<TaskPatrolSnapshot | undefined>;
+  upsertTaskPatrolSnapshot(row: TaskPatrolSnapshot): Promise<void>;
 }
+
+export type TaskPatrolPresence = "listed" | "completed" | "removed" | "marker";
+
+/** Last patrol view of one task, or a list-seen marker. Does not store open_id. */
+export type TaskPatrolSnapshot = {
+  bindingId: string;
+  taskGuid: string;
+  tasklistGuid: string;
+  tasklistName: string;
+  summary: string;
+  description: string;
+  updatedAt: string;
+  completedAt: string;
+  dueTimestamp: string;
+  latestCommentId: string;
+  attachmentCount: number;
+  fingerprint: string;
+  lastNotifiedAt?: number;
+  seenAtMs: number;
+  presence: TaskPatrolPresence;
+};
 
 type NoticeRow = Pick<
   RelayContext,

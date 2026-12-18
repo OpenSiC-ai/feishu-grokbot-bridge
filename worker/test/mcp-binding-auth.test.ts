@@ -252,7 +252,8 @@ describe("per-binding MCP bearer", () => {
     expect(readFileSync(new URL("../src/relay/orchestrator.ts", import.meta.url), "utf8")).not.toContain("PILOT_DIRECT_BINDING_ID");
     const toml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
     expect(toml).toContain("[observability]\nenabled = true");
-    expect(toml).toContain('crons = ["* * * * *"]');
+    expect(toml).toContain('"* * * * *"');
+    expect(toml).toContain('"0 * * * *"');
     expect(toml).not.toContain("RELAY_WU_MCP");
   });
 

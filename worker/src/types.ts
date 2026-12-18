@@ -48,7 +48,7 @@ export type RelayContext = {
    * chat: a Feishu IM wake. Omitted on rows written before task routing.
    * task: reply posts a task comment. chat_kind is stored as "task" and chat_id is task:<guid>.
    */
-  relayKind?: "chat" | "task";
+  relayKind?: "chat" | "task" | "tasklist";
   /** Present when relayKind is task. Not an open_id. */
   taskGuid?: string;
   /** HTTPS Feishu or Lark task link, when the task payload included one. */
@@ -101,6 +101,36 @@ export type GrokTaskDispatchBody = {
     task_summary?: string;
     task_url?: string;
   };
+  message: {
+    text: string;
+  };
+};
+
+export type GrokTasklistPatrolChange = {
+  task_guid: string;
+  summary: string;
+  change_types: string[];
+  due?: string;
+  url?: string;
+};
+
+export type GrokTasklistPatrolDispatchBody = {
+  relay_capability: string;
+  correlation_id: string;
+  relay_version: "0.1";
+  event: "feishu.tasklist_patrol";
+  skip_if_no_reply: string;
+  binding_id: string;
+  grok_bot_id?: string;
+  feishu: {
+    app_id: string;
+  };
+  tasklists: Array<{
+    tasklist_guid: string;
+    name: string;
+    url?: string;
+    changes: GrokTasklistPatrolChange[];
+  }>;
   message: {
     text: string;
   };

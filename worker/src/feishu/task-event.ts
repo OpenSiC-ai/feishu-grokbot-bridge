@@ -102,18 +102,19 @@ export function isTaskCapability(ctx: Pick<RelayContext, "relayKind" | "taskGuid
   return ctx.relayKind === "task" && typeof ctx.taskGuid === "string" && isTaskGuid(ctx.taskGuid);
 }
 
-/** Map a stored capabilities row back onto a chat or task capability. No new columns. */
+/** Map a stored capabilities row back onto a chat, task, or task-list patrol capability. No new columns. */
 export function capabilityRouteFromStoredChat(
   storedKind: unknown,
   chatId: unknown,
   rootId: unknown
-): { chatKind: ChatKind; relayKind: "chat" | "task"; taskGuid?: string; taskUrl?: string } {
+): { chatKind: ChatKind; relayKind: "chat" | "task" | "tasklist"; taskGuid?: string; taskUrl?: string } {
   if (storedKind === "task") {
     const id = typeof chatId === "string" ? chatId : "";
     const guid = taskGuidFromCapabilityChatId(id);
     const url = typeof rootId === "string" && rootId.startsWith("https://") ? rootId : undefined;
     return { chatKind: "p2p", relayKind: "task", taskGuid: guid, taskUrl: url };
   }
+  if (storedKind === "tasklist") return { chatKind: "p2p", relayKind: "tasklist" };
   return { chatKind: storedKind === "p2p" ? "p2p" : "group", relayKind: "chat" };
 }
 
