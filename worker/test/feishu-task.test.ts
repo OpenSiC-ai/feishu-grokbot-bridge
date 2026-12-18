@@ -2,11 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import type { RelayConfig } from "../src/config";
 import { resolveDirectSendCaller } from "../src/http/auth";
 import { handleFeishuEventsRequest } from "../src/feishu/ingress";
+import { openFeishuTaskSession, TASK_ATTACHMENT_PERMISSION_CODES } from "../src/feishu/task-api";
+import { buildTaskMessageText } from "../src/feishu/task-event";
 import {
   readTaskAppendStepsArgs,
   readTaskCommentArgs,
   readTaskCompleteArgs,
   readTaskGetArgs,
+  readTaskGetAttachmentArgs,
+  readTaskListAttachmentsArgs,
   readTaskListCommentsArgs,
   readTaskSetupArgs,
   readTaskUpdateArgs,
@@ -18,6 +22,11 @@ import { FEISHU_FIXTURE, messagePlaintext, signedEncryptedBody } from "./feishu-
 const SECRET = "vitest-app-secret-value";
 const TOKEN = "t-vitest-token";
 const GUID = "2451a8fb-024e-4f92-9843-2b27e31a7881";
+const ATT_A = "f67de94d-68f8-4258-8b7e-3e7eb4740a2e";
+const ATT_B = "a11de94d-68f8-4258-8b7e-3e7eb4740b3f";
+const ATT_URL_A = "https://internal-api-drive-stream.feishu.cn/space/api/box/stream/download/authcode/?code=week-a";
+const ATT_URL_B = "https://internal-api-drive-stream.feishu.cn/space/api/box/stream/download/authcode/?code=shot-b";
+const FILE_TOKEN = "boxcn-secret-file-token";
 const EVENT = "5e3702a84e847582be8db7fb73283c02";
 const USER = FEISHU_FIXTURE.userOpenId;
 const APP = FEISHU_FIXTURE.appId;
@@ -116,6 +125,29 @@ function commentsPayload(creator: { id: string; type: string; name: string }, co
   };
 }
 
+type StoredAttachment = {
+  guid: string;
+  name: string;
+  size: number;
+  url: string;
+  uploaded_at: string;
+};
+
+function attachmentItem(item: StoredAttachment) {
+  return {
+    ...item,
+    file_token: FILE_TOKEN,
+    is_cover: false,
+    uploader: { id: USER, type: "user", role: "assignee" },
+    resource: { type: "task", id: GUID },
+  };
+}
+
+const TWO_ATTACHMENTS: StoredAttachment[] = [
+  { guid: ATT_A, name: "周报.pdf", size: 2048, url: ATT_URL_A, uploaded_at: "1766050000000" },
+  { guid: ATT_B, name: "截图.png", size: 99, url: ATT_URL_B, uploaded_at: "1766051000000" },
+];
+
 type Call = { url: string; method: string; body: string };
 
 function installFetch(options?: {
@@ -124,6 +156,9 @@ function installFetch(options?: {
   commentsCreator?: { id: string; type: string; name: string };
   grokStatus?: number;
   hold?: Promise<void>;
+  attachments?: StoredAttachment[];
+  attachmentsCode?: number;
+  attachmentsThrow?: boolean;
 }) {
   const calls: Call[] = [];
   const grokBodies: string[] = [];
@@ -141,6 +176,30 @@ function installFetch(options?: {
       expect(body).toContain(APP);
       expect(body).toContain(SECRET);
       return Response.json({ code: 0, tenant_access_token: TOKEN, expire: 7200 });
+    }
+    if (url.includes("/task/v2/attachments") && method === "GET") {
+      if (options?.attachmentsThrow) throw new Error("attachment timeout");
+      if (options?.attachmentsCode) {
+        return Response.json({ code: options.attachmentsCode, msg: "no attachment permission" }, { status: 403 });
+      }
+      const items = (options?.attachments ?? []).map(attachmentItem);
+      if (url.includes("/task/v2/attachments/")) {
+        const guid = decodeURIComponent(url.split("/task/v2/attachments/")[1]?.split("?")[0] ?? "");
+        const found = items.find((item) => item.guid === guid);
+        return Response.json({
+          code: 0,
+          data: {
+            attachment: attachmentItem({
+              guid,
+              name: found?.name ?? "周报.pdf",
+              size: found?.size ?? 2048,
+              url: `${ATT_URL_A}&fresh=1`,
+              uploaded_at: found?.uploaded_at ?? "1766050000000",
+            }),
+          },
+        });
+      }
+      return Response.json({ code: 0, data: { items } });
     }
     if (url.includes("/task/v2/comments") && method === "GET") {
       if (options?.commentsFail) return Response.json({ code: 999, msg: "nope" }, { status: 200 });
@@ -263,6 +322,7 @@ describe("feishu task ingress", () => {
     expect(envelope.message.text).toContain("状态：未完成");
     expect(envelope.message.text).toContain("截止：");
     expect(envelope.message.text).toContain("李四：请今天看一下");
+    expect(envelope.message.text).toContain("附件：无");
     expect(envelope.message.text).not.toContain(USER);
     expect(envelope.message.text).not.toContain(SECRET);
     if (envelope.owner_bind?.code) expect(envelope.message.text).not.toContain(envelope.owner_bind.code);
@@ -361,7 +421,58 @@ describe("feishu task ingress", () => {
       fetchImpl,
     });
     expect(res.json).toMatchObject({ ok: true, action: "dispatched" });
-    expect(JSON.parse(grokBodies[0] ?? "{}").message.text).toContain("暂时无法读取");
+    expect(JSON.parse(grokBodies[0] ?? "{}").message.text).toContain("最新评论：暂时无法读取");
+    expect(JSON.parse(grokBodies[0] ?? "{}").message.text).toContain("附件：无");
+  });
+
+  it("lists attachments on the task wake and strips uploader ids", async () => {
+    const { calls, grokBodies, fetchImpl } = installFetch({ attachments: TWO_ATTACHMENTS });
+    const res = await postTask(taskEvent({ eventId: "evt_files_0000001", eventTypes: ["task_create"] }), {
+      fetchImpl,
+    });
+    expect(res.json).toMatchObject({ ok: true, action: "dispatched" });
+    const text = (JSON.parse(grokBodies[0] ?? "{}") as { message: { text: string } }).message.text;
+    expect(text).toContain("附件：");
+    expect(text).toContain("周报.pdf，2048 字节，attachment_guid=" + ATT_A);
+    expect(text).toContain("截图.png，99 字节，attachment_guid=" + ATT_B);
+    expect(text).toContain(ATT_URL_A);
+    expect(text).toContain(ATT_URL_B);
+    expect(text).toContain("临时下载链接约 3 分钟有效，过期可调用 feishu_task_get_attachment 刷新。");
+    expect(text).not.toContain(USER);
+    expect(text).not.toContain(FILE_TOKEN);
+    const envelope = JSON.parse(grokBodies[0] ?? "{}") as { feishu: Record<string, unknown> };
+    expect(JSON.stringify(envelope.feishu)).not.toContain(USER);
+    const listed = calls.filter((call) => call.method === "GET" && call.url.includes("/task/v2/attachments?"));
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.url).toContain("resource_type=task");
+    expect(listed[0]?.url).toContain(`resource_id=${GUID}`);
+    expect(listed[0]?.url).toContain("page_size=20");
+    expect(listed[0]?.url).toContain("user_id_type=open_id");
+  });
+
+  it("still dispatches when attachment scope is missing or the attachment call times out", async () => {
+    for (const code of TASK_ATTACHMENT_PERMISSION_CODES) {
+      const denied = installFetch({ attachmentsCode: code });
+      const res = await postTask(
+        taskEvent({ eventId: `evt_perm_${code}`, eventTypes: ["task_desc_update"] }),
+        { fetchImpl: denied.fetchImpl }
+      );
+      expect(res.json).toMatchObject({ ok: true, action: "dispatched" });
+      const text = (JSON.parse(denied.grokBodies[0] ?? "{}") as { message: { text: string } }).message.text;
+      expect(text).toContain("标题：写周报");
+      expect(text).toContain("附件：暂时无法读取");
+      expect(text).not.toContain(USER);
+      expect(text).not.toContain(FILE_TOKEN);
+    }
+    const timedOut = installFetch({ attachmentsThrow: true });
+    const res = await postTask(taskEvent({ eventId: "evt_att_timeout_01", eventTypes: ["task_create"] }), {
+      fetchImpl: timedOut.fetchImpl,
+    });
+    expect(res.json).toMatchObject({ ok: true, action: "dispatched" });
+    const text = (JSON.parse(timedOut.grokBodies[0] ?? "{}") as { message: { text: string } }).message.text;
+    expect(text).toContain("附件：暂时无法读取");
+    expect(text).toContain("李四：请今天看一下");
+    expect(text).not.toContain(USER);
   });
 
   it("does not call Feishu while dry-run", async () => {
@@ -453,6 +564,55 @@ describe("feishu task tools", () => {
       ok: false,
       error: "unexpected_field",
     });
+    expect(readTaskListAttachmentsArgs({ task_guid: GUID, open_id: USER })).toEqual({
+      ok: false,
+      error: "unexpected_recipient_field",
+    });
+    expect(readTaskListAttachmentsArgs({ task_guid: GUID, chat_id: "oc_abcdefghij" })).toEqual({
+      ok: false,
+      error: "unexpected_recipient_field",
+    });
+    expect(readTaskListAttachmentsArgs({ task_guid: GUID, note: "x" })).toEqual({
+      ok: false,
+      error: "unexpected_field",
+    });
+    expect(readTaskListAttachmentsArgs({ task_guid: USER })).toEqual({
+      ok: false,
+      error: "feishu_task_target_invalid",
+    });
+    expect(readTaskListAttachmentsArgs({ task_guid: GUID, page_size: 0 })).toEqual({
+      ok: false,
+      error: "invalid_task_args",
+    });
+    expect(readTaskListAttachmentsArgs({ task_guid: GUID, page_size: 51 })).toEqual({
+      ok: false,
+      error: "invalid_task_args",
+    });
+    expect(readTaskListAttachmentsArgs({ task_guid: GUID, page_size: 1.5 })).toEqual({
+      ok: false,
+      error: "invalid_task_args",
+    });
+    expect(readTaskGetAttachmentArgs({ attachment_guid: USER })).toEqual({
+      ok: false,
+      error: "feishu_task_attachment_invalid",
+    });
+    expect(readTaskGetAttachmentArgs({ attachment_guid: "abc" })).toEqual({
+      ok: false,
+      error: "feishu_task_attachment_invalid",
+    });
+    expect(readTaskGetAttachmentArgs({ attachment_guid: ATT_A, open_id: USER })).toEqual({
+      ok: false,
+      error: "unexpected_recipient_field",
+    });
+    expect(readTaskGetAttachmentArgs({ attachment_guid: ATT_A, chat_id: "oc_abcdefghij" })).toEqual({
+      ok: false,
+      error: "unexpected_recipient_field",
+    });
+    expect(readTaskGetAttachmentArgs({ attachment_guid: ATT_A, task_guid: GUID })).toEqual({
+      ok: false,
+      error: "unexpected_field",
+    });
+    expect(readTaskGetAttachmentArgs({ attachment_guid: ATT_A }).ok).toBe(true);
     const parsed = readTaskGetArgs({ task_guid: GUID, mcp_bearer: "not-a-real-bearer-value" });
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
@@ -550,8 +710,128 @@ describe("feishu task tools", () => {
     const orch = new RelayOrchestrator({ config, store: new MemoryRelayStore(), fetchImpl });
     const got = await orch.getFeishuTask({ bindingId: FEISHU_FIXTURE.bindingId, taskGuid: GUID });
     expect(got).toEqual({ ok: false, dryRun: true, error: "feishu_egress_disabled" });
+    const listed = await orch.listFeishuTaskAttachments({ bindingId: FEISHU_FIXTURE.bindingId, taskGuid: GUID });
+    expect(listed).toEqual({ ok: false, dryRun: true, error: "feishu_egress_disabled" });
+    const one = await orch.getFeishuTaskAttachment({ bindingId: FEISHU_FIXTURE.bindingId, attachmentGuid: ATT_A });
+    expect(one).toEqual({ ok: false, dryRun: true, error: "feishu_egress_disabled" });
     const setup = await orch.setupFeishuTaskAgent({ bindingId: FEISHU_FIXTURE.bindingId });
     expect(setup).toEqual({ ok: false, dryRun: true, error: "feishu_egress_disabled" });
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("feishu task attachments", () => {
+  it("reads a multi-file list and a fresh download url without open_id", async () => {
+    const { calls, fetchImpl } = installFetch({ attachments: TWO_ATTACHMENTS });
+    const opened = openFeishuTaskSession(liveConfig().bindings[0]!, { fetchImpl });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const listed = await opened.session.listTaskAttachments(GUID, 20);
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) return;
+    expect(listed.attachments).toEqual([
+      {
+        guid: ATT_A,
+        name: "周报.pdf",
+        size: 2048,
+        url: ATT_URL_A,
+        uploadedAt: "1766050000000",
+        resource: { type: "task", id: GUID },
+      },
+      {
+        guid: ATT_B,
+        name: "截图.png",
+        size: 99,
+        url: ATT_URL_B,
+        uploadedAt: "1766051000000",
+        resource: { type: "task", id: GUID },
+      },
+    ]);
+    expect(JSON.stringify(listed)).not.toContain(USER);
+    expect(JSON.stringify(listed)).not.toContain(FILE_TOKEN);
+    expect(JSON.stringify(listed)).not.toContain("uploader");
+
+    const fresh = await opened.session.getTaskAttachment(ATT_A);
+    expect(fresh.ok).toBe(true);
+    if (!fresh.ok) return;
+    expect(fresh.attachment.guid).toBe(ATT_A);
+    expect(fresh.attachment.url).toContain("fresh=1");
+    expect(fresh.attachment.name).toBe("周报.pdf");
+    expect(JSON.stringify(fresh)).not.toContain(USER);
+    expect(JSON.stringify(fresh)).not.toContain(FILE_TOKEN);
+    const getCall = calls.find((call) => call.method === "GET" && call.url.includes(`/task/v2/attachments/${ATT_A}`));
+    expect(getCall?.url).toContain("user_id_type=open_id");
+
+    const empty = installFetch();
+    const emptySession = openFeishuTaskSession(liveConfig().bindings[0]!, { fetchImpl: empty.fetchImpl });
+    if (!emptySession.ok) throw new Error("session");
+    const none = await emptySession.session.listTaskAttachments(GUID, 50);
+    expect(none).toEqual({ ok: true, attachments: [] });
+    expect(empty.calls.some((call) => call.url.includes("page_size=50"))).toBe(true);
+  });
+
+  it("rejects an illegal attachment guid before calling Feishu", async () => {
+    const { calls, fetchImpl } = installFetch({ attachments: TWO_ATTACHMENTS });
+    const orch = new RelayOrchestrator({ config: liveConfig(), store: new MemoryRelayStore(), fetchImpl });
+    const rejected = await orch.getFeishuTaskAttachment({
+      bindingId: FEISHU_FIXTURE.bindingId,
+      attachmentGuid: USER,
+    });
+    expect(rejected).toEqual({ ok: false, error: "feishu_task_attachment_invalid" });
+    expect(calls).toHaveLength(0);
+    const opened = openFeishuTaskSession(liveConfig().bindings[0]!, { fetchImpl });
+    if (!opened.ok) throw new Error("session");
+    expect(await opened.session.getTaskAttachment("abc")).toEqual({ ok: false, error: "feishu_api_error" });
+    expect(await opened.session.listTaskAttachments(USER, 20)).toEqual({ ok: false, error: "feishu_api_error" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("returns attachment tools without uploader ids and formats the inbound section", async () => {
+    const { fetchImpl } = installFetch({ attachments: TWO_ATTACHMENTS });
+    const orch = new RelayOrchestrator({ config: liveConfig(), store: new MemoryRelayStore(), fetchImpl });
+    const bindingId = FEISHU_FIXTURE.bindingId;
+    const listed = await orch.listFeishuTaskAttachments({ bindingId, taskGuid: GUID, pageSize: 20 });
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) return;
+    expect(listed.attachments.map((item) => item.guid)).toEqual([ATT_A, ATT_B]);
+    expect(listed.attachments[0]).toMatchObject({ name: "周报.pdf", size: 2048, url: ATT_URL_A, uploaded_at: "1766050000000" });
+    expect(listed.attachments[0]).not.toHaveProperty("resource");
+    expect(JSON.stringify(listed)).not.toContain(USER);
+    expect(JSON.stringify(listed)).not.toContain("uploader");
+    const one = await orch.getFeishuTaskAttachment({ bindingId, attachmentGuid: ATT_A });
+    expect(one.ok).toBe(true);
+    if (!one.ok) return;
+    expect(one.attachment.url).toContain("fresh=1");
+    expect(one.attachment.resource).toEqual({ type: "task", id: GUID });
+    expect(JSON.stringify(one)).not.toContain(USER);
+    expect(JSON.stringify(one)).not.toContain(FILE_TOKEN);
+
+    const text = buildTaskMessageText({
+      summary: "写周报",
+      description: "",
+      completed: false,
+      eventTypes: ["task_create"],
+      comments: [],
+      commentsOk: true,
+      attachments: [],
+      attachmentsOk: true,
+      appId: APP,
+      botOpenId: BOT,
+    });
+    expect(text).toContain("附件：无");
+    expect(text).not.toContain("feishu_task_get_attachment");
+    const denied = buildTaskMessageText({
+      summary: "写周报",
+      description: "",
+      completed: false,
+      eventTypes: ["task_create"],
+      comments: [],
+      commentsOk: true,
+      attachments: [],
+      attachmentsOk: false,
+      appId: APP,
+      botOpenId: BOT,
+    });
+    expect(denied).toContain("附件：暂时无法读取");
   });
 });

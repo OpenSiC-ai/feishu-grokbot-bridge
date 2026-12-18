@@ -1,6 +1,13 @@
 import type { ChatKind, RelayContext } from "../types";
 import { usableSpeakerName } from "./contact-lookup";
-import { isTaskGuid, newestFirst, type FeishuTaskDetail, type TaskComment, type TaskMember } from "./task-api";
+import {
+  isTaskGuid,
+  newestFirst,
+  type FeishuTaskDetail,
+  type TaskAttachment,
+  type TaskComment,
+  type TaskMember,
+} from "./task-api";
 
 export const TASK_UPDATE_EVENT = "task.task.update_user_access_v2";
 export const TASK_CHAT_PREFIX = "task:";
@@ -177,6 +184,8 @@ export function buildTaskMessageText(args: {
   eventTypes: string[];
   comments: TaskComment[];
   commentsOk: boolean;
+  attachments: TaskAttachment[];
+  attachmentsOk: boolean;
   appId: string;
   botOpenId: string;
 }): string {
@@ -195,6 +204,7 @@ export function buildTaskMessageText(args: {
   });
   lines.push(`变更：${changes.join("、") || "无"}`);
   lines.push(`最新评论：${commentBlock(args)}`);
+  lines.push(`附件：${attachmentBlock(args.attachments, args.attachmentsOk)}`);
   return lines.join("\n");
 }
 
@@ -217,6 +227,18 @@ function commentBlock(args: {
   if (!args.commentsOk) return "暂时无法读取";
   const lines = commentSummaryLines(args.comments, args.appId, args.botOpenId);
   if (lines.length === 0) return "无";
+  return `\n${lines.join("\n")}`;
+}
+
+function attachmentBlock(attachments: TaskAttachment[], ok: boolean): string {
+  if (!ok) return "暂时无法读取";
+  if (attachments.length === 0) return "无";
+  const lines = attachments.slice(0, 20).map((item) => {
+    const size = item.size !== undefined ? `，${item.size} 字节` : "";
+    const url = item.url ? `\n  ${item.url}` : "";
+    return `- ${item.name}${size}，attachment_guid=${item.guid}${url}`;
+  });
+  lines.push("临时下载链接约 3 分钟有效，过期可调用 feishu_task_get_attachment 刷新。");
   return `\n${lines.join("\n")}`;
 }
 

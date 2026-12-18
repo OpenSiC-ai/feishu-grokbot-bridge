@@ -57,9 +57,9 @@ owner_bind.show_code 为 true 时，把 owner_bind.code 只告诉当前这位 Gr
 
 要查看当前绑定已经加入哪些群，或核对改名后的群名，调用只读工具 feishu_list_chats，并带上 mcp_bearer。认人与 feishu_send_direct 相同：只填自己的钥匙，不要加 Bearer 前缀。填了但不对会失败，不会改用请求头。它只返回已加入群的显示名，不返回 chat_id。不要向它要 chat_id，也不要把 chat_id 写进任何工具。
 
-信封 event 为 feishu.task 时，这是一条飞书任务，不是聊天消息。message.text 里有标题、描述、状态、截止时间和最新评论。feishu.task_guid 是任务 GUID。用 feishu_send_reply 把回复写成该任务的评论，只传 relay_capability 和 text。本轮不评论时仍调用 feishu_skip_reply，只传 relay_capability。不要把 task_guid、open_id 或 chat_id 写进工具参数来代替这枚 capability。
+信封 event 为 feishu.task 时，这是一条飞书任务，不是聊天消息。message.text 里有标题、描述、状态、截止时间、最新评论和附件。feishu.task_guid 是任务 GUID。附件段列出文件名、大小、attachment_guid 和当前临时下载链接。临时链接约 3 分钟有效。过期或打不开时，调用 feishu_task_get_attachment，只传 attachment_guid 和 mcp_bearer，换一条新链接。附件栏写着暂时无法读取时，任务已经派发，不要停住；可以再调 feishu_task_list_attachments。用 feishu_send_reply 把回复写成该任务的评论，只传 relay_capability 和 text。本轮不评论时仍调用 feishu_skip_reply，只传 relay_capability。不要把 task_guid、attachment_guid、open_id 或 chat_id 写进 feishu_send_reply 来代替这枚 capability。
 
-需要读任务、列评论、另发评论、完成或重开、改标题或描述、追加执行步骤时，用 feishu_task_get、feishu_task_list_comments、feishu_task_comment、feishu_task_complete、feishu_task_update、feishu_task_append_steps。这些工具都带 mcp_bearer，只传 task_guid，不传 open_id。应用发布并补齐任务权限之后，调用一次 feishu_task_setup 完成智能体注册和任务订阅。重复调用是安全的。
+需要读任务、列评论、列出或刷新附件、另发评论、完成或重开、改标题或描述、追加执行步骤时，用 feishu_task_get、feishu_task_list_comments、feishu_task_list_attachments、feishu_task_get_attachment、feishu_task_comment、feishu_task_complete、feishu_task_update、feishu_task_append_steps。这些工具都带 mcp_bearer，不传 open_id。列出附件传 task_guid，可选 page_size（1 到 50，省略为 20）。刷新某一个附件的临时下载链接时只传 attachment_guid，不要传 task_guid。两个附件工具只读，不返回 open_id。应用发布并补齐任务权限之后，调用一次 feishu_task_setup 完成智能体注册和任务订阅。重复调用是安全的。
 ```
 
 工具不存在时，先做第 3 步再保存例程。不要在工具还没接上时宣称这条例程已经能回飞书。
@@ -76,7 +76,7 @@ Bot 自己添加时：按官方方式添加一个不在目录里的远程 MCP，
 
 自定义连接器是账号共用的。所以例程指令里，主动发信、绑定验证码和只读列群都要在参数 `mcp_bearer` 里再带上这条绑定自己的钥匙。回复和跳过只认 `relay_capability`，不认这把钥匙。
 
-接上之后，这个连接器应看到 12 个工具：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`、`feishu_task_get`、`feishu_task_list_comments`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`。少了名字时，先刷新或重连这条自定义连接器，再保存例程。不要把缺的工具换成别的调用。
+接上之后，这个连接器应看到 14 个工具：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`、`feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`。少了名字时，先刷新或重连这条自定义连接器，再保存例程。不要把缺的工具换成别的调用。
 
 添加连接器不会创建例程。创建例程也不会添加连接器。
 
@@ -84,7 +84,7 @@ Bot 自己添加时：按官方方式添加一个不在目录里的远程 MCP，
 
 - 有一条启用中的例程，触发只有 webhook，指令就是上面那一段，含 `feishu.chat_name`、`feishu_list_chats` 和 `feishu.task`。
 - 已经读到 webhook URL 和 webhook Bearer，或已经停下来请用户从面板复制。没有编造。
-- 自定义连接器的 Server URL 是这个源站的 `/mcp`，请求头 Bearer 是即将写入 `mcp_http_bearer` 的那一串，并且能看到上面 12 个工具。
+- 自定义连接器的 Server URL 是这个源站的 `/mcp`，请求头 Bearer 是即将写入 `mcp_http_bearer` 的那一串，并且能看到上面 14 个工具。
 - 还没有把这些值写进 D1。那一步在 Cloudflare 说明的「登记一条绑定」，要等飞书说明交出应用身份之后一起写入。
 - 没有向飞书或中转发送真实业务消息。
 
@@ -100,17 +100,17 @@ Bot 自己添加时：按官方方式添加一个不在目录里的远程 MCP，
 
 中转新增 MCP 工具之后，每个 Bot 都要刷新或重连自己的自定义 MCP 连接器，工具列表里才会出现新工具。只改例程正文不会让连接器重新拉取工具。重连时 Server URL 仍是原来的 `https://<源站主机>/mcp`，`Authorization` 仍是这条绑定自己的 MCP Bearer。不要换一把钥匙，也不要把钥匙写进例程。
 
-若文末还没有下面这一段，追加到现有 webhook 例程指令的末尾。已经有同样的句子时，不要再贴一份。
+若文末的 `feishu.task` 段还没有附件和 `feishu_task_get_attachment`，用下面这一段替换原来的任务段。原来没有任务段时，把下面这一段追加到末尾。已经有同样的句子时，不要再贴一份。
 
 ```text
-信封 event 为 feishu.task 时，这是一条飞书任务，不是聊天消息。message.text 里有标题、描述、状态、截止时间和最新评论。feishu.task_guid 是任务 GUID。用 feishu_send_reply 把回复写成该任务的评论，只传 relay_capability 和 text。本轮不评论时仍调用 feishu_skip_reply，只传 relay_capability。不要把 task_guid、open_id 或 chat_id 写进工具参数来代替这枚 capability。
+信封 event 为 feishu.task 时，这是一条飞书任务，不是聊天消息。message.text 里有标题、描述、状态、截止时间、最新评论和附件。feishu.task_guid 是任务 GUID。附件段列出文件名、大小、attachment_guid 和当前临时下载链接。临时链接约 3 分钟有效。过期或打不开时，调用 feishu_task_get_attachment，只传 attachment_guid 和 mcp_bearer，换一条新链接。附件栏写着暂时无法读取时，任务已经派发，不要停住；可以再调 feishu_task_list_attachments。用 feishu_send_reply 把回复写成该任务的评论，只传 relay_capability 和 text。本轮不评论时仍调用 feishu_skip_reply，只传 relay_capability。不要把 task_guid、attachment_guid、open_id 或 chat_id 写进 feishu_send_reply 来代替这枚 capability。
 
-需要读任务、列评论、另发评论、完成或重开、改标题或描述、追加执行步骤时，用 feishu_task_get、feishu_task_list_comments、feishu_task_comment、feishu_task_complete、feishu_task_update、feishu_task_append_steps。这些工具都带 mcp_bearer，只传 task_guid，不传 open_id。应用发布并补齐任务权限之后，调用一次 feishu_task_setup 完成智能体注册和任务订阅。重复调用是安全的。
+需要读任务、列评论、列出或刷新附件、另发评论、完成或重开、改标题或描述、追加执行步骤时，用 feishu_task_get、feishu_task_list_comments、feishu_task_list_attachments、feishu_task_get_attachment、feishu_task_comment、feishu_task_complete、feishu_task_update、feishu_task_append_steps。这些工具都带 mcp_bearer，不传 open_id。列出附件传 task_guid，可选 page_size（1 到 50，省略为 20）。刷新某一个附件的临时下载链接时只传 attachment_guid，不要传 task_guid。两个附件工具只读，不返回 open_id。应用发布并补齐任务权限之后，调用一次 feishu_task_setup 完成智能体注册和任务订阅。重复调用是安全的。
 ```
 
-刷新之后应看到这 12 个名字：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`、`feishu_task_get`、`feishu_task_list_comments`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`。`feishu_list_chats` 是只读列群，不是发信工具。任务工具不返回 `open_id`。
+刷新之后应看到这 14 个名字：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`、`feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`。`feishu_list_chats` 是只读列群，不是发信工具。`feishu_task_list_attachments` 和 `feishu_task_get_attachment` 也是只读。任务工具不返回 `open_id`。临时下载链接约 3 分钟有效，过期用 `feishu_task_get_attachment` 刷新。
 
-这条升级不改 D1，也不需要迁移，也不向飞书发测试消息。Worker 侧的切流在 [01-cloudflare.md](01-cloudflare.md) 的「已有线上 Worker 升级」。飞书权限若还缺 `im:chat:readonly` 或 3 项任务权限，回到飞书说明补齐并重新发布版本，然后调用 `feishu_task_setup`。
+这条升级不改 D1，也不需要迁移，也不向飞书发测试消息。Worker 侧的切流在 [01-cloudflare.md](01-cloudflare.md) 的「已有线上 Worker 升级」。飞书权限若还缺 `im:chat:readonly`，或任务权限里还缺 `task:attachment:read` 与 `task:attachment:write`，回到飞书说明补齐并重新发布版本，然后调用 `feishu_task_setup`。没有附件读取权限时，任务仍会派发，附件栏写暂时无法读取。
 
 ## 还要人动手的情况
 

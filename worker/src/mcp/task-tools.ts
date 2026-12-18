@@ -1,6 +1,6 @@
 import { fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
 import type { RelayConfig } from "../config";
-import { isCommentId, isTaskGuid } from "../feishu/task-api";
+import { isAttachmentGuid, isCommentId, isTaskGuid } from "../feishu/task-api";
 import { resolveDirectSendCaller } from "../http/auth";
 import type { RelayOrchestrator } from "../relay/orchestrator";
 import { forbiddenDirectCallerFields } from "../relay/direct-target";
@@ -20,7 +20,24 @@ const TASK_GUID = {
   },
 } as const;
 
-type ToolError = { ok: false; error: "unexpected_recipient_field" | "unexpected_field" | "invalid_mcp_bearer" | "invalid_task_args" | "feishu_task_target_invalid" | "feishu_task_comment_invalid" };
+type ToolError = {
+  ok: false;
+  error:
+    | "unexpected_recipient_field"
+    | "unexpected_field"
+    | "invalid_mcp_bearer"
+    | "invalid_task_args"
+    | "feishu_task_target_invalid"
+    | "feishu_task_comment_invalid"
+    | "feishu_task_attachment_invalid";
+};
+
+const ATTACHMENT_GUID = {
+  attachment_guid: {
+    type: "string",
+    description: "飞书任务附件 GUID。不要填 open_id、chat_id、user_id、task_guid 或消息 id。",
+  },
+} as const;
 
 export function readTaskGetArgs(
   raw: Record<string, unknown> | undefined
@@ -47,6 +64,33 @@ export function readTaskListCommentsArgs(
     return { ok: true, taskGuid, pageSize, mcpBearer: bearer(raw) };
   }
   return { ok: true, taskGuid, mcpBearer: bearer(raw) };
+}
+
+export function readTaskListAttachmentsArgs(
+  raw: Record<string, unknown> | undefined
+): { ok: true; taskGuid: string; pageSize?: number; mcpBearer?: unknown } | ToolError {
+  const gate = gateTaskArgs(raw, ["task_guid", "page_size", "mcp_bearer"]);
+  if (!gate.ok) return gate;
+  const taskGuid = readGuid(raw?.task_guid);
+  if (!taskGuid) return { ok: false, error: "feishu_task_target_invalid" };
+  if (raw && Object.prototype.hasOwnProperty.call(raw, "page_size")) {
+    const pageSize = raw.page_size;
+    if (typeof pageSize !== "number" || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 50) {
+      return { ok: false, error: "invalid_task_args" };
+    }
+    return { ok: true, taskGuid, pageSize, mcpBearer: bearer(raw) };
+  }
+  return { ok: true, taskGuid, mcpBearer: bearer(raw) };
+}
+
+export function readTaskGetAttachmentArgs(
+  raw: Record<string, unknown> | undefined
+): { ok: true; attachmentGuid: string; mcpBearer?: unknown } | ToolError {
+  const gate = gateTaskArgs(raw, ["attachment_guid", "mcp_bearer"]);
+  if (!gate.ok) return gate;
+  const attachmentGuid = readAttachmentGuid(raw?.attachment_guid);
+  if (!attachmentGuid) return { ok: false, error: "feishu_task_attachment_invalid" };
+  return { ok: true, attachmentGuid, mcpBearer: bearer(raw) };
 }
 
 export function readTaskCommentArgs(
@@ -218,6 +262,42 @@ export function registerFeishuTaskTools(
   );
 
   server.registerTool(
+    "feishu_task_list_attachments",
+    {
+      description:
+        "按 task_guid 列出该任务的附件。page_size 省略时为 20，最大 50。返回 guid、文件名、大小、临时下载 url 和 uploaded_at。临时下载链接约 3 分钟有效，最多下载约 3 次。过期后用 feishu_task_get_attachment 换新链接。不返回 open_id 或上传者 id。认人与 feishu_send_direct 相同，用 mcp_bearer。出站关闭时不会访问飞书。",
+      inputSchema: fromJsonSchema<{ task_guid: string; page_size?: number; mcp_bearer?: string }>({
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ...TASK_GUID,
+          page_size: { type: "number", description: "1 到 50。省略为 20。" },
+          ...BEARER,
+        },
+        required: ["task_guid"],
+      }),
+    },
+    async (raw) =>
+      toolResult(await callListAttachments(orchestrator, callerBindingId, config, raw as Record<string, unknown>))
+  );
+
+  server.registerTool(
+    "feishu_task_get_attachment",
+    {
+      description:
+        "按 attachment_guid 读取一个任务附件，并换取新的临时下载 url。临时链接约 3 分钟有效，最多下载约 3 次。不要传 open_id、chat_id 或 task_guid。不返回 open_id 或上传者 id。认人与 feishu_send_direct 相同，用 mcp_bearer。出站关闭时不会访问飞书。",
+      inputSchema: fromJsonSchema<{ attachment_guid: string; mcp_bearer?: string }>({
+        type: "object",
+        additionalProperties: false,
+        properties: { ...ATTACHMENT_GUID, ...BEARER },
+        required: ["attachment_guid"],
+      }),
+    },
+    async (raw) =>
+      toolResult(await callGetAttachment(orchestrator, callerBindingId, config, raw as Record<string, unknown>))
+  );
+
+  server.registerTool(
     "feishu_task_comment",
     {
       description:
@@ -376,6 +456,39 @@ async function callList(
   });
 }
 
+async function callListAttachments(
+  orchestrator: RelayOrchestrator,
+  callerBindingId: string,
+  config: RelayConfig,
+  raw: Record<string, unknown> | undefined
+) {
+  const parsed = readTaskListAttachmentsArgs(raw);
+  if (!parsed.ok) return parsed;
+  const identity = resolveDirectSendCaller({ headerBindingId: callerBindingId, bodyBearer: parsed.mcpBearer, config });
+  if (!identity.ok) return { ok: false as const, error: identity.error };
+  return orchestrator.listFeishuTaskAttachments({
+    bindingId: identity.bindingId,
+    taskGuid: parsed.taskGuid,
+    pageSize: parsed.pageSize,
+  });
+}
+
+async function callGetAttachment(
+  orchestrator: RelayOrchestrator,
+  callerBindingId: string,
+  config: RelayConfig,
+  raw: Record<string, unknown> | undefined
+) {
+  const parsed = readTaskGetAttachmentArgs(raw);
+  if (!parsed.ok) return parsed;
+  const identity = resolveDirectSendCaller({ headerBindingId: callerBindingId, bodyBearer: parsed.mcpBearer, config });
+  if (!identity.ok) return { ok: false as const, error: identity.error };
+  return orchestrator.getFeishuTaskAttachment({
+    bindingId: identity.bindingId,
+    attachmentGuid: parsed.attachmentGuid,
+  });
+}
+
 async function callComment(
   orchestrator: RelayOrchestrator,
   callerBindingId: string,
@@ -478,6 +591,12 @@ function readGuid(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return isTaskGuid(trimmed) ? trimmed : undefined;
+}
+
+function readAttachmentGuid(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return isAttachmentGuid(trimmed) ? trimmed : undefined;
 }
 
 function optionalString(raw: Record<string, unknown> | undefined, key: string): string | undefined | "invalid" {

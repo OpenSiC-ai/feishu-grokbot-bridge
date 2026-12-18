@@ -13,6 +13,14 @@ const BEARER = "test-mcp-bearer-secret-32chars";
 const SECRET = "vitest-app-secret-value";
 const TOKEN = "t-vitest-token";
 const GUID = "2451a8fb-024e-4f92-9843-2b27e31a7881";
+const EMPTY_GUID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+const PERM_GUID = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+const TIMEOUT_GUID = "cccccccc-dddd-4eee-8fff-000000000001";
+const ATT_A = "f67de94d-68f8-4258-8b7e-3e7eb4740a2e";
+const ATT_B = "a11de94d-68f8-4258-8b7e-3e7eb4740b3f";
+const ATT_URL_A = "https://internal-api-drive-stream.feishu.cn/space/api/box/stream/download/authcode/?code=week-a";
+const ATT_URL_B = "https://internal-api-drive-stream.feishu.cn/space/api/box/stream/download/authcode/?code=shot-b";
+const FILE_TOKEN = "boxcn-secret-file-token";
 const USER = FEISHU_FIXTURE.userOpenId;
 const APP = FEISHU_FIXTURE.appId;
 
@@ -37,7 +45,7 @@ async function readBody(req: http.IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function taskEvent(eventId: string, eventTypes: string[]) {
+function taskEvent(eventId: string, eventTypes: string[], taskGuid = GUID) {
   return {
     schema: "2.0",
     header: {
@@ -48,14 +56,14 @@ function taskEvent(eventId: string, eventTypes: string[]) {
       app_id: APP,
       tenant_key: "tenant_vitest",
     },
-    event: { task_guid: GUID, event_types: eventTypes },
+    event: { task_guid: taskGuid, event_types: eventTypes },
   };
 }
 
-async function waitFor(predicate: () => boolean): Promise<void> {
+async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
   const start = Date.now();
   while (!predicate()) {
-    if (Date.now() - start > 5_000) throw new Error("timed out waiting for task dispatch");
+    if (Date.now() - start > timeoutMs) throw new Error("timed out waiting for task dispatch");
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
 }
@@ -73,6 +81,82 @@ describe("feishu task workerd", () => {
       if (req.url?.includes("tenant_access_token")) {
         res.writeHead(200, { "content-type": "application/json" }).end(
           JSON.stringify({ code: 0, tenant_access_token: TOKEN, expire: 7200 })
+        );
+        return;
+      }
+      if (req.method === "GET" && req.url?.includes("/task/v2/attachments")) {
+        const url = req.url;
+        if (url.includes(TIMEOUT_GUID)) {
+          const timer = setTimeout(() => {
+            if (!res.writableEnded) {
+              res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ code: 0, data: { items: [] } }));
+            }
+          }, 12_000);
+          req.on("close", () => {
+            clearTimeout(timer);
+            if (!res.writableEnded) res.end();
+          });
+          return;
+        }
+        if (url.includes(PERM_GUID)) {
+          res.writeHead(403, { "content-type": "application/json" }).end(JSON.stringify({ code: 99991672, msg: "forbidden" }));
+          return;
+        }
+        if (url.includes("1470403a-68f8-4258-8b7e-3e7eb4740a2e")) {
+          res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ code: 1470403, msg: "forbidden" }));
+          return;
+        }
+        if (url.includes("/task/v2/attachments/")) {
+          const guid = decodeURIComponent(url.split("/task/v2/attachments/")[1]?.split("?")[0] ?? "");
+          res.writeHead(200, { "content-type": "application/json" }).end(
+            JSON.stringify({
+              code: 0,
+              data: {
+                attachment: {
+                  guid,
+                  name: "周报.pdf",
+                  size: 2048,
+                  url: `${ATT_URL_A}&fresh=1`,
+                  uploaded_at: "1766050000000",
+                  file_token: FILE_TOKEN,
+                  uploader: { id: USER, type: "user" },
+                  resource: { type: "task", id: GUID },
+                },
+              },
+            })
+          );
+          return;
+        }
+        if (url.includes(EMPTY_GUID)) {
+          res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ code: 0, data: { items: [] } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            code: 0,
+            data: {
+              items: [
+                {
+                  guid: ATT_A,
+                  name: "周报.pdf",
+                  size: 2048,
+                  url: ATT_URL_A,
+                  uploaded_at: "1766050000000",
+                  file_token: FILE_TOKEN,
+                  uploader: { id: USER, type: "user" },
+                  resource: { type: "task", id: GUID },
+                },
+                {
+                  guid: ATT_B,
+                  name: "截图.png",
+                  size: 99,
+                  url: ATT_URL_B,
+                  uploaded_at: "1766051000000",
+                  uploader: { id: USER, type: "user" },
+                },
+              ],
+            },
+          })
         );
         return;
       }
@@ -192,8 +276,37 @@ describe("feishu task workerd", () => {
     expect(envelope.feishu.task_summary).toBe("写周报");
     expect(envelope.feishu.sender_open_id).toBeUndefined();
     expect(envelope.message.text).toContain("标题：写周报");
+    expect(envelope.message.text).toContain(`周报.pdf，2048 字节，attachment_guid=${ATT_A}`);
+    expect(envelope.message.text).toContain(`截图.png，99 字节，attachment_guid=${ATT_B}`);
+    expect(envelope.message.text).toContain(ATT_URL_A);
+    expect(envelope.message.text).toContain(ATT_URL_B);
+    expect(envelope.message.text).toContain("临时下载链接约 3 分钟有效，过期可调用 feishu_task_get_attachment 刷新。");
     expect(envelope.message.text).not.toContain(USER);
+    expect(envelope.message.text).not.toContain(FILE_TOKEN);
     expect(envelope.from_whom.name).toBe("李四");
+
+    const empty = await post(taskEvent(`evt_empty_${Date.now()}`, ["task_create"], EMPTY_GUID));
+    expect(empty.json).toMatchObject({ ok: true, action: "accepted" });
+    await waitFor(() => grokBodies.some((body) => body.includes(EMPTY_GUID)));
+    const emptyText = (JSON.parse(grokBodies.find((body) => body.includes(EMPTY_GUID)) ?? "{}") as { message: { text: string } }).message.text;
+    expect(emptyText).toContain("附件：无");
+    expect(emptyText).not.toContain(USER);
+
+    const permWake = await post(taskEvent(`evt_perm_${Date.now()}`, ["task_desc_update"], PERM_GUID));
+    expect(permWake.json).toMatchObject({ ok: true, action: "accepted" });
+    await waitFor(() => grokBodies.some((body) => body.includes(PERM_GUID)));
+    const permText = (JSON.parse(grokBodies.find((body) => body.includes(PERM_GUID)) ?? "{}") as { message: { text: string } }).message.text;
+    expect(permText).toContain("标题：写周报");
+    expect(permText).toContain("附件：暂时无法读取");
+    expect(permText).not.toContain(USER);
+    expect(permText).not.toContain(FILE_TOKEN);
+
+    const slow = await post(taskEvent(`evt_slow_${Date.now()}`, ["task_create"], TIMEOUT_GUID));
+    expect(slow.json).toMatchObject({ ok: true, action: "accepted" });
+    await waitFor(() => grokBodies.some((body) => body.includes(TIMEOUT_GUID)), 20_000);
+    const slowText = (JSON.parse(grokBodies.find((body) => body.includes(TIMEOUT_GUID)) ?? "{}") as { message: { text: string } }).message.text;
+    expect(slowText).toContain("附件：暂时无法读取");
+    expect(slowText).toContain("标题：写周报");
 
     const again = await post(taskEvent(eventId, ["task_summary_update"]));
     expect(again.json).toMatchObject({ ok: true, action: "duplicate" });
@@ -203,6 +316,7 @@ describe("feishu task workerd", () => {
 
     const client = await connectMcpClient(worker, BEARER, "task-workerd");
     const names = (await client.listTools()).tools.map((tool) => tool.name);
+    expect(names).toHaveLength(14);
     for (const name of [
       "feishu_send_reply",
       "feishu_skip_reply",
@@ -211,6 +325,8 @@ describe("feishu task workerd", () => {
       "feishu_list_chats",
       "feishu_task_get",
       "feishu_task_list_comments",
+      "feishu_task_list_attachments",
+      "feishu_task_get_attachment",
       "feishu_task_comment",
       "feishu_task_complete",
       "feishu_task_update",
@@ -249,6 +365,60 @@ describe("feishu task workerd", () => {
       expect(parsed.task?.summary).toBe("写周报");
       expect(gotText.text).not.toContain(USER);
       expect(gotText.text).not.toContain(TOKEN);
+    }
+    const listed = await client.callTool({
+      name: "feishu_task_list_attachments",
+      arguments: { task_guid: GUID, page_size: 20 },
+    });
+    const listedText = listed.content?.find((item) => item.type === "text");
+    if (listedText?.type === "text") {
+      const parsed = JSON.parse(listedText.text) as { ok: boolean; attachments?: Array<{ guid: string; url?: string }> };
+      expect(parsed.ok).toBe(true);
+      expect(parsed.attachments?.map((item) => item.guid)).toEqual([ATT_A, ATT_B]);
+      expect(parsed.attachments?.[0]?.url).toBe(ATT_URL_A);
+      expect(listedText.text).not.toContain(USER);
+      expect(listedText.text).not.toContain(FILE_TOKEN);
+      expect(listedText.text).not.toContain("uploader");
+    }
+    const fresh = await client.callTool({
+      name: "feishu_task_get_attachment",
+      arguments: { attachment_guid: ATT_A },
+    });
+    const freshText = fresh.content?.find((item) => item.type === "text");
+    if (freshText?.type === "text") {
+      const parsed = JSON.parse(freshText.text) as { ok: boolean; attachment?: { url?: string; guid?: string } };
+      expect(parsed.ok).toBe(true);
+      expect(parsed.attachment?.guid).toBe(ATT_A);
+      expect(parsed.attachment?.url).toContain("fresh=1");
+      expect(freshText.text).not.toContain(USER);
+      expect(freshText.text).not.toContain(FILE_TOKEN);
+      expect(freshText.text).not.toContain("uploader");
+    }
+    const badGuid = await client.callTool({
+      name: "feishu_task_get_attachment",
+      arguments: { attachment_guid: USER, chat_id: "oc_abcdefghij" },
+    });
+    const badText = badGuid.content?.find((item) => item.type === "text");
+    if (badText?.type === "text") {
+      expect(
+        badText.text.includes("feishu_task_attachment_invalid") ||
+          badText.text.includes("unexpected_recipient_field") ||
+          badText.text.includes("Invalid arguments")
+      ).toBe(true);
+      expect(badText.text).not.toContain(USER);
+      expect(badText.text).not.toContain(SECRET);
+      expect(badText.text).not.toContain(TOKEN);
+    }
+    const scopeDenied = await client.callTool({
+      name: "feishu_task_get_attachment",
+      arguments: { attachment_guid: "1470403a-68f8-4258-8b7e-3e7eb4740a2e" },
+    });
+    const scopeText = scopeDenied.content?.find((item) => item.type === "text");
+    if (scopeText?.type === "text") {
+      const parsed = JSON.parse(scopeText.text) as { ok: boolean; error?: string };
+      expect(parsed.ok).toBe(false);
+      expect(parsed.error).toBe("feishu_api_error");
+      expect(scopeText.text).not.toContain(USER);
     }
     const denied = await client.callTool({
       name: "feishu_task_get",
