@@ -84,7 +84,10 @@ mcp:
     - feishu_task_update
     - feishu_task_append_steps
     - feishu_task_setup
-  # 十四个工具。feishu_list_chats 只读，认人用 mcp_bearer，只返回已加入群的显示名，不返回 chat_id。
+    - feishu_tasklist_list
+    - feishu_tasklist_list_tasks
+  # 十六个工具。feishu_list_chats 只读，认人用 mcp_bearer，只返回已加入群的显示名，不返回 chat_id。
+  # feishu_tasklist_list 与 feishu_tasklist_list_tasks 只读，认人同样用 mcp_bearer，不返回 open_id。event 为 feishu.tasklist_patrol 时按 changes 里的 task_guid 调用 feishu_task_comment 或 feishu_task_update，不要用 feishu_send_reply。
   # 任务工具认人同样用 mcp_bearer。feishu_task_get_attachment 只传 attachment_guid，用来刷新约 3 分钟有效的临时下载链接；其余任务工具传 task_guid。不返回 open_id。event 为 feishu.task 时用 feishu_send_reply 写评论。附件读不到也不要停住。发布后调用一次 feishu_task_setup。
   # feishu_send_direct 主动发信在参数 mcp_bearer 里带调用方自己的 MCP Bearer；省略才沿用请求头。交叉会话守卫已在代码里。群 @ 临时近期上下文，以及单聊引用回复的 message.replied_to，都尚未部署，见 docs/STAGE_FEISHU_CHAT_ZH.md
   # 蒋思橙的 Bearer 仍是 RELAY_MCP_HTTP_BEARER。其他绑定的 MCP Bearer 在 binding_settings.mcp_http_bearer，URL 仍是 /mcp。钥匙只放在对应 Bot 自己的记忆或私聊，不要写进仓库。

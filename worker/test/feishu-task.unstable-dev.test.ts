@@ -316,7 +316,7 @@ describe("feishu task workerd", () => {
 
     const client = await connectMcpClient(worker, BEARER, "task-workerd");
     const names = (await client.listTools()).tools.map((tool) => tool.name);
-    expect(names).toHaveLength(14);
+    expect(names).toHaveLength(16);
     for (const name of [
       "feishu_send_reply",
       "feishu_skip_reply",
@@ -332,6 +332,8 @@ describe("feishu task workerd", () => {
       "feishu_task_update",
       "feishu_task_append_steps",
       "feishu_task_setup",
+      "feishu_tasklist_list",
+      "feishu_tasklist_list_tasks",
     ]) {
       expect(names).toContain(name);
     }

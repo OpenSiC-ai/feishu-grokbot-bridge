@@ -12,6 +12,8 @@ import {
   type OutboundClaim,
   type RelayStore,
   type StatusNoticeKind,
+  type TaskPatrolPresence,
+  type TaskPatrolSnapshot,
 } from "./relay-store";
 
 function rowToContext(row: Record<string, unknown>): RelayContext {
@@ -93,7 +95,7 @@ export class D1RelayStore implements RelayStore {
         ctx.feishuAppId,
         ctx.grokBotId ?? null,
         ctx.chatId,
-        ctx.relayKind === "task" ? "task" : ctx.chatKind,
+        storedChatKind(ctx),
         ctx.messageId,
         ctx.rootId ?? null,
         ctx.parentId ?? null,
@@ -704,9 +706,110 @@ export class D1RelayStore implements RelayStore {
       throw error;
     }
   }
+
+  async tasklistPatrolReady(): Promise<boolean> {
+    try {
+      await this.db.prepare(`SELECT 1 FROM tasklist_patrol_snapshot LIMIT 1`).first();
+      return true;
+    } catch (error) {
+      if (missingTable(error)) return false;
+      throw error;
+    }
+  }
+
+  async listTaskPatrolSnapshots(bindingId: string): Promise<TaskPatrolSnapshot[]> {
+    const result = await this.db
+      .prepare(
+        `SELECT binding_id, task_guid, tasklist_guid, tasklist_name, summary, description,
+                updated_at, completed_at, due_timestamp, latest_comment_id, attachment_count,
+                fingerprint, last_notified_at, seen_at_ms, presence
+         FROM tasklist_patrol_snapshot WHERE binding_id = ? LIMIT 500`
+      )
+      .bind(bindingId)
+      .all<Record<string, unknown>>();
+    return (result.results ?? []).map(rowToPatrolSnapshot);
+  }
+
+  async getTaskPatrolSnapshot(bindingId: string, taskGuid: string): Promise<TaskPatrolSnapshot | undefined> {
+    const row = await this.db
+      .prepare(
+        `SELECT binding_id, task_guid, tasklist_guid, tasklist_name, summary, description,
+                updated_at, completed_at, due_timestamp, latest_comment_id, attachment_count,
+                fingerprint, last_notified_at, seen_at_ms, presence
+         FROM tasklist_patrol_snapshot WHERE binding_id = ? AND task_guid = ?`
+      )
+      .bind(bindingId, taskGuid)
+      .first<Record<string, unknown>>();
+    return row ? rowToPatrolSnapshot(row) : undefined;
+  }
+
+  async upsertTaskPatrolSnapshot(row: TaskPatrolSnapshot): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT OR REPLACE INTO tasklist_patrol_snapshot (
+          binding_id, task_guid, tasklist_guid, tasklist_name, summary, description,
+          updated_at, completed_at, due_timestamp, latest_comment_id, attachment_count,
+          fingerprint, last_notified_at, seen_at_ms, presence
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .bind(
+        row.bindingId,
+        row.taskGuid,
+        row.tasklistGuid,
+        row.tasklistName,
+        row.summary,
+        row.description,
+        row.updatedAt,
+        row.completedAt,
+        row.dueTimestamp,
+        row.latestCommentId,
+        row.attachmentCount,
+        row.fingerprint,
+        row.lastNotifiedAt ?? null,
+        row.seenAtMs,
+        row.presence
+      )
+      .run();
+  }
+}
+
+function storedChatKind(ctx: RelayContext): string {
+  if (ctx.relayKind === "task") return "task";
+  if (ctx.relayKind === "tasklist") return "tasklist";
+  return ctx.chatKind;
+}
+
+function rowToPatrolSnapshot(row: Record<string, unknown>): TaskPatrolSnapshot {
+  const presence = patrolPresence(row.presence);
+  return {
+    bindingId: String(row.binding_id),
+    taskGuid: String(row.task_guid),
+    tasklistGuid: String(row.tasklist_guid),
+    tasklistName: String(row.tasklist_name ?? ""),
+    summary: String(row.summary ?? ""),
+    description: String(row.description ?? ""),
+    updatedAt: String(row.updated_at ?? ""),
+    completedAt: String(row.completed_at ?? "0"),
+    dueTimestamp: String(row.due_timestamp ?? ""),
+    latestCommentId: String(row.latest_comment_id ?? ""),
+    attachmentCount: Number(row.attachment_count ?? 0),
+    fingerprint: String(row.fingerprint ?? ""),
+    lastNotifiedAt: row.last_notified_at == null ? undefined : Number(row.last_notified_at),
+    seenAtMs: Number(row.seen_at_ms),
+    presence,
+  };
+}
+
+function patrolPresence(value: unknown): TaskPatrolPresence {
+  if (value === "listed" || value === "completed" || value === "removed" || value === "marker") return value;
+  return "listed";
+}
+
+function missingTable(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.toLowerCase().includes("no such table");
 }
 
 function missingOwnerTable(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.toLowerCase().includes("no such table");
+  return missingTable(error);
 }

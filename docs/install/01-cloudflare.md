@@ -73,7 +73,7 @@
 
 ### 4. 按顺序执行迁移
 
-迁移文件在 `worker/migrations/`，从 `0001_relay_schema.sql` 到 `0011_binding_owner_challenge.sql`，按文件名顺序。
+迁移文件在 `worker/migrations/`，从 `0001_relay_schema.sql` 到 `0012_tasklist_patrol_snapshot.sql`，按文件名顺序。
 
 每个文件里用分号分开的语句，一次请求只发一条。去掉整行都是 `--` 注释的内容，不要把注释当 SQL。请求体是 `{ "sql": "<这一条语句>" }`，路径是 `POST .../d1/database/{database_id}/query`。
 

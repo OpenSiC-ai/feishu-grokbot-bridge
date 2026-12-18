@@ -11,6 +11,7 @@ import {
   type OutboundClaim,
   type RelayStore,
   type StatusNoticeKind,
+  type TaskPatrolSnapshot,
 } from "./relay-store";
 import { NOTICE_CLAIM_MS } from "../relay/status-notice";
 
@@ -27,6 +28,7 @@ export class MemoryRelayStore implements RelayStore {
   private directBeats = new Map<string, number[]>();
   private owners = new Map<string, { openId: string; boundAtMs: number; updatedAtMs: number }>();
   private ownerChallenges = new Map<string, BindingOwnerChallenge>();
+  private taskPatrol = new Map<string, TaskPatrolSnapshot>();
 
   conversationKey(bindingId: string, chatId: string, senderOpenId: string, rootId?: string): string {
     return `${bindingId}:${chatId}:${rootId ?? "root"}:${senderOpenId}`;
@@ -246,6 +248,7 @@ export class MemoryRelayStore implements RelayStore {
       if (
         ctx.bindingId === bindingId &&
         ctx.relayKind !== "task" &&
+        ctx.relayKind !== "tasklist" &&
         !ctx.replyCompleted &&
         (ctx.turnOutcome ?? "open") === "open" &&
         ctx.expiresAtMs > nowMs
@@ -356,5 +359,22 @@ export class MemoryRelayStore implements RelayStore {
       return "locked";
     }
     return "wrong";
+  }
+
+  async tasklistPatrolReady(): Promise<boolean> {
+    return true;
+  }
+
+  async listTaskPatrolSnapshots(bindingId: string): Promise<TaskPatrolSnapshot[]> {
+    return [...this.taskPatrol.values()].filter((row) => row.bindingId === bindingId).map((row) => ({ ...row }));
+  }
+
+  async getTaskPatrolSnapshot(bindingId: string, taskGuid: string): Promise<TaskPatrolSnapshot | undefined> {
+    const row = this.taskPatrol.get(`${bindingId}\u0000${taskGuid}`);
+    return row ? { ...row } : undefined;
+  }
+
+  async upsertTaskPatrolSnapshot(row: TaskPatrolSnapshot): Promise<void> {
+    this.taskPatrol.set(`${row.bindingId}\u0000${row.taskGuid}`, { ...row });
   }
 }

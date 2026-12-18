@@ -39,7 +39,7 @@ node connector/validate-connector.mjs connector/example.connector.json
 
 ## 认人与群名
 
-`/mcp` 上是 14 个工具：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`、`feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`。
+`/mcp` 上是 16 个工具：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`、`feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`、`feishu_tasklist_list`、`feishu_tasklist_list_tasks`。
 
 主动发信、绑定验证码和只读列群都在参数 `mcp_bearer` 里带这条绑定自己的 MCP Bearer。只填自己的钥匙，不要加 `Bearer` 前缀，不要写进仓库。填了但无效则失败关闭，错误码 `invalid_mcp_bearer`，不退回请求头。回复和跳过只认 `relay_capability`。
 
@@ -47,6 +47,6 @@ node connector/validate-connector.mjs connector/example.connector.json
 
 群消息入站会用应用身份查询当前群名，写入 `feishu.chat_name`，并刷新已知会话里的群显示名。群改名后，下一条 @ 带上新名字。查不到、超时或没有权限时省略该字段，保留已缓存的旧名，入站照常派发。单聊不带这个字段。`feishu_list_chats` 只读，只返回已加入群的当前显示名，不返回 `chat_id`。`im:chat:readonly` 同时用于入站补群名、按群名主动发消息和这个列表。长程回复的 `relay_capability` 默认 2 小时（`7200000`）。
 
-飞书任务和聊天共用 `/feishu/<binding_id>/events`。事件是 `task.task.update_user_access_v2`。派发信封的 `event` 是 `feishu.task`。能读到附件时，正文附件段带文件名、大小、`attachment_guid` 和约 3 分钟有效的临时下载链接。没有附件权限或读取失败时仍派发，附件栏写暂时无法读取。`feishu_send_reply` 把正文写成任务评论。任务工具用 `mcp_bearer` 认绑定。`feishu_task_get_attachment` 只传 `attachment_guid`，用来刷新临时链接；其余任务工具传 `task_guid`。它们不返回 `open_id`。权限是飞书说明里的 16 项，含 `task:task:write`、`task:task:read`、`task:comment:write`、`task:attachment:read`、`task:attachment:write`。不要开通 `im:message`，不要订阅 `task.task.update_tenant_v1`，也不要开通租户级、受限或旧版任务权限。发布后调用一次 `feishu_task_setup`。这次不改 D1，也不需要迁移。
+飞书任务和聊天共用 `/feishu/<binding_id>/events`。事件是 `task.task.update_user_access_v2`。派发信封的 `event` 是 `feishu.task`。能读到附件时，正文附件段带文件名、大小、`attachment_guid` 和约 3 分钟有效的临时下载链接。没有附件权限或读取失败时仍派发，附件栏写暂时无法读取。`feishu_send_reply` 把正文写成任务评论。任务工具用 `mcp_bearer` 认绑定。`feishu_task_get_attachment` 只传 `attachment_guid`，用来刷新临时链接；其余任务工具传 `task_guid`。它们不返回 `open_id`。权限是飞书说明里的 16 项，含 `task:task:write`、`task:task:read`、`task:comment:write`、`task:attachment:read`、`task:attachment:write`。不要开通 `im:message`，不要订阅 `task.task.update_tenant_v1`，也不要开通租户级、受限或旧版任务权限。发布后调用一次 `feishu_task_setup`。清单只读工具是 `feishu_tasklist_list` 和 `feishu_tasklist_list_tasks`，不返回 `open_id`。整点差异信封是 `feishu.tasklist_patrol`。快照表 `worker/migrations/0012_tasklist_patrol_snapshot.sql` 这次没有应用到生产。
 
 已有 Worker 换代码、既有 Bot 补例程和重连连接器，见安装说明里的升级节，不要用 `wrangler deploy`。飞书开放平台只在用户自己的浏览器里登录。

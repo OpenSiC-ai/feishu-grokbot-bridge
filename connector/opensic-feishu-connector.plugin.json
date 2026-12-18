@@ -31,7 +31,9 @@
       "feishu_task_complete",
       "feishu_task_update",
       "feishu_task_append_steps",
-      "feishu_task_setup"
+      "feishu_task_setup",
+      "feishu_tasklist_list",
+      "feishu_tasklist_list_tasks"
     ],
     "tool": "feishu_send_reply",
     "inputs": ["relay_capability", "text"],

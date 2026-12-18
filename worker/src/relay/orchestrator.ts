@@ -36,6 +36,7 @@ import { mergeContactAndJoinedChatLookups } from "./merge-direct-lookups";
 import { sendFeishuComposedDirect } from "../feishu/direct-send";
 import { sendFeishuComposedReply, sendFeishuTextReply } from "../feishu/reply";
 import { buildGrokDispatchBody, buildGrokTaskDispatchBody } from "../grok/dispatch-body";
+import { noteTaskPatrolSelfWrite, runTasklistPatrol, type TasklistPatrolReport } from "../feishu/tasklist-patrol";
 import { dispatchGrokRoutineWebhook } from "../grok/webhook-dispatch";
 import {
   containsOpenOwnerCode,
@@ -884,6 +885,7 @@ export class RelayOrchestrator {
     const binding = this.deps.config.bindings.find((b) => b.bindingId === ctx.bindingId);
     if (!binding) return { ok: false, error: "binding_not_found" };
     if (binding.feishuAppId !== ctx.feishuAppId) return { ok: false, error: "tenant_mismatch" };
+    if (ctx.relayKind === "tasklist") return { ok: false, error: "use_feishu_task_tools" };
     if (isTaskCapability(ctx)) return this.completeTaskCapabilityReply(ctx, binding, args, now);
     if ((ctx.turnOutcome ?? "open") === "silent") {
       await this.clearThinkingReaction(binding, args.capabilityToken);
@@ -1164,7 +1166,7 @@ export class RelayOrchestrator {
     const binding = this.deps.config.bindings.find((item) => item.bindingId === ctx.bindingId);
     if (!binding) return { ok: false, error: "binding_not_found" };
     if (binding.feishuAppId !== ctx.feishuAppId) return { ok: false, error: "tenant_mismatch" };
-    if (isTaskCapability(ctx)) return this.declineTaskCapability(ctx, args.capabilityToken, now);
+    if (ctx.relayKind === "tasklist" || isTaskCapability(ctx)) return this.declineTaskCapability(ctx, args.capabilityToken, now);
 
     const outbound = await this.deps.store.getOutbound(outboundDedupKey(args.capabilityToken));
     if (ctx.replyCompleted || outbound?.status === "sent" || outbound?.status === "dry_run") {
@@ -1444,6 +1446,14 @@ export class RelayOrchestrator {
       content: text.text,
       replyToCommentId: args.replyToCommentId,
     });
+    if (sent.ok) {
+      await noteTaskPatrolSelfWrite(this.deps.store, {
+        bindingId: args.bindingId,
+        taskGuid: args.taskGuid,
+        nowMs: this.nowMs(),
+        commentId: sent.commentId,
+      });
+    }
     return sent.ok ? { ok: true, commentId: sent.commentId } : sent;
   }
 
@@ -1455,7 +1465,16 @@ export class RelayOrchestrator {
     const ready = await this.prepareTaskCall(args.bindingId, args.taskGuid);
     if (!ready.ok) return ready;
     const completedAt = args.completed ? String(this.nowMs()) : "0";
-    return ready.session.patchTask(args.taskGuid, { completed_at: completedAt }, ["completed_at"]);
+    const patched = await ready.session.patchTask(args.taskGuid, { completed_at: completedAt }, ["completed_at"]);
+    if (patched.ok) {
+      await noteTaskPatrolSelfWrite(this.deps.store, {
+        bindingId: args.bindingId,
+        taskGuid: args.taskGuid,
+        nowMs: this.nowMs(),
+        completedAt,
+      });
+    }
+    return patched;
   }
 
   async updateFeishuTask(args: {
@@ -1485,7 +1504,19 @@ export class RelayOrchestrator {
     if (!ready.ok) return ready;
     const task: Record<string, string> = {};
     for (const [field, value] of fields) task[field] = value;
-    return ready.session.patchTask(args.taskGuid, task, fields.map(([field]) => field));
+    const patched = await ready.session.patchTask(args.taskGuid, task, fields.map(([field]) => field));
+    if (patched.ok) {
+      const summary = fields.find(([field]) => field === "summary")?.[1];
+      const description = fields.find(([field]) => field === "description")?.[1];
+      await noteTaskPatrolSelfWrite(this.deps.store, {
+        bindingId: args.bindingId,
+        taskGuid: args.taskGuid,
+        nowMs: this.nowMs(),
+        ...(summary !== undefined ? { summary } : {}),
+        ...(description !== undefined ? { description } : {}),
+      });
+    }
+    return patched;
   }
 
   async appendFeishuTaskSteps(args: {
@@ -1511,6 +1542,86 @@ export class RelayOrchestrator {
     const ready = await this.prepareTaskCall(args.bindingId, args.taskGuid);
     if (!ready.ok) return ready;
     return ready.session.appendSteps({ taskGuid: args.taskGuid, steps, idempotentKey: args.idempotentKey });
+  }
+
+  /**
+   * Hourly task-list diff. Feishu reads and the Grok POST stay behind the existing live switches.
+   * No change means no webhook. One bot's failure does not stop the others.
+   */
+  async patrolFeishuTasklists(): Promise<TasklistPatrolReport> {
+    return runTasklistPatrol({
+      bindings: this.deps.config.bindings,
+      egressLive: feishuEgressLive(this.deps.config, this.nowMs()),
+      dispatchLive: grokDispatchLive(this.deps.config, this.nowMs()),
+      liveUntilMs: this.deps.config.liveUntilMs,
+      nowMs: this.nowMs(),
+      capabilityTtlMs: this.deps.config.capabilityTtlMs,
+      fetchImpl: this.deps.fetchImpl,
+      store: this.deps.store,
+    });
+  }
+
+  async listFeishuTasklists(args: {
+    bindingId: string;
+    pageSize?: number;
+    pageToken?: string;
+  }): Promise<
+    | { ok: true; tasklists: Array<{ guid: string; name: string; url?: string }>; has_more: boolean; page_token?: string }
+    | { ok: false; error: string; dryRun?: boolean }
+  > {
+    const ready = await this.prepareTaskSession(args.bindingId);
+    if (!ready.ok) return ready;
+    const loaded = await ready.session.listTasklists({ pageSize: args.pageSize ?? 20, pageToken: args.pageToken });
+    if (!loaded.ok) return { ok: false, error: publicTaskError(loaded.error) };
+    return {
+      ok: true,
+      tasklists: loaded.tasklists.map((item) => ({
+        guid: item.guid,
+        name: item.name,
+        ...(item.url ? { url: item.url } : {}),
+      })),
+      has_more: loaded.hasMore,
+      ...(loaded.pageToken ? { page_token: loaded.pageToken } : {}),
+    };
+  }
+
+  async listFeishuTasklistTasks(args: {
+    bindingId: string;
+    tasklistGuid: string;
+    completed?: boolean;
+    pageSize?: number;
+    pageToken?: string;
+  }): Promise<
+    | {
+        ok: true;
+        tasks: Array<{ task_guid: string; summary: string; completed: boolean; due?: string; url?: string }>;
+        has_more: boolean;
+        page_token?: string;
+      }
+    | { ok: false; error: string; dryRun?: boolean }
+  > {
+    if (!isTaskGuid(args.tasklistGuid)) return { ok: false, error: "feishu_task_target_invalid" };
+    const ready = await this.prepareTaskSession(args.bindingId);
+    if (!ready.ok) return ready;
+    const loaded = await ready.session.listTasklistTasks({
+      tasklistGuid: args.tasklistGuid,
+      completed: args.completed,
+      pageSize: args.pageSize ?? 20,
+      pageToken: args.pageToken,
+    });
+    if (!loaded.ok) return { ok: false, error: publicTaskError(loaded.error) };
+    return {
+      ok: true,
+      tasks: loaded.tasks.map((item) => ({
+        task_guid: item.taskGuid,
+        summary: item.summary,
+        completed: item.completed,
+        ...(item.due ? { due: item.due } : {}),
+        ...(item.url ? { url: item.url } : {}),
+      })),
+      has_more: loaded.hasMore,
+      ...(loaded.pageToken ? { page_token: loaded.pageToken } : {}),
+    };
   }
 
   async setupFeishuTaskAgent(args: { bindingId: string }): Promise<
@@ -1854,6 +1965,7 @@ const PUBLIC_REPLY_ERRORS = new Set([
   "feishu_contact_scope_too_large",
   "feishu_chat_list_permission",
   "feishu_chat_list_too_large",
+  "use_feishu_task_tools",
 ]);
 
 const REACTION_WAIT_MS = 8_000;
@@ -1866,6 +1978,11 @@ function publicReactionReason(error: string | undefined): string {
 function publicReplyError(error: string | undefined): string {
   if (error && PUBLIC_REPLY_ERRORS.has(error)) return error;
   return "feishu_api_error";
+}
+
+function publicTaskError(error: string): string {
+  if (error === "feishu_permission_denied") return "feishu_api_error";
+  return publicReplyError(error);
 }
 
 function normalizeIdempotencyKey(value: string | undefined): string | undefined {

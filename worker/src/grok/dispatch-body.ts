@@ -1,4 +1,11 @@
-import type { ChatKind, FromWhom, GrokTaskDispatchBody, GrokWebhookDispatchBody, OwnerBindDispatch } from "../types";
+import type {
+  ChatKind,
+  FromWhom,
+  GrokTaskDispatchBody,
+  GrokTasklistPatrolDispatchBody,
+  GrokWebhookDispatchBody,
+  OwnerBindDispatch,
+} from "../types";
 
 /**
  * Recent turns stay verbatim. Older turns are not sent in full.
@@ -15,6 +22,9 @@ export const SKIP_IF_NO_REPLY =
 /** Task wakes have no thinking reaction. Skipping only consumes the capability. */
 export const SKIP_IF_NO_TASK_REPLY =
   "若本轮不评论这条飞书任务，必须调用 feishu_skip_reply，只传 relay_capability，不要只保持沉默。";
+/** Patrol digests name task_guid values. Reply on the capability would not land on one task. */
+export const SKIP_IF_NO_TASKLIST_REPLY =
+  "这是任务清单巡检差异，不是单条任务唤醒。若无需处理，必须调用 feishu_skip_reply，只传 relay_capability。若要评论或修改，对变化里的 task_guid 调用 feishu_task_comment 或 feishu_task_update，并带 mcp_bearer。不要用 feishu_send_reply。";
 const SNIPPET_CHARS = 48;
 
 export function boundDispatchHistory(turns: string[]): {
@@ -96,6 +106,29 @@ export function buildGrokTaskDispatchBody(args: {
       ...(args.taskSummary ? { task_summary: args.taskSummary } : {}),
       ...(args.taskUrl ? { task_url: args.taskUrl } : {}),
     },
+    message: { text: args.text },
+  };
+}
+
+export function buildGrokTasklistPatrolDispatchBody(args: {
+  capabilityToken: string;
+  correlationId: string;
+  bindingId: string;
+  grokBotId?: string;
+  feishuAppId: string;
+  tasklists: GrokTasklistPatrolDispatchBody["tasklists"];
+  text: string;
+}): GrokTasklistPatrolDispatchBody {
+  return {
+    relay_capability: args.capabilityToken,
+    correlation_id: args.correlationId,
+    relay_version: "0.1",
+    event: "feishu.tasklist_patrol",
+    skip_if_no_reply: SKIP_IF_NO_TASKLIST_REPLY,
+    binding_id: args.bindingId,
+    grok_bot_id: args.grokBotId,
+    feishu: { app_id: args.feishuAppId },
+    tasklists: args.tasklists,
     message: { text: args.text },
   };
 }
