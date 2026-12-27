@@ -1,4 +1,5 @@
 import type { ParsedFeishuMessage } from "../types";
+import { extractInboundImageKeys } from "./inbound-images";
 import { readableInboundText } from "./group-history";
 
 type Mention = { key?: string; name?: string; id?: { open_id?: string } };
@@ -57,6 +58,7 @@ export function parseImMessageReceiveV1(data: unknown, botOpenId: string): Parse
   }
   const read = readInboundText(message);
   if (!read.ok) return read;
+  const inboundImageKeys = extractInboundImageKeys(message.message_type, message.content);
 
   return {
     ok: true,
@@ -73,6 +75,7 @@ export function parseImMessageReceiveV1(data: unknown, botOpenId: string): Parse
       threadId: message.thread_id || undefined,
       senderName: optionalDisplayName(event.sender?.name),
       chatName: optionalDisplayName(message.chat_name ?? message.name),
+      ...(inboundImageKeys.length ? { inboundImageKeys } : {}),
     },
   };
 }

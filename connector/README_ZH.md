@@ -39,7 +39,7 @@ node connector/validate-connector.mjs connector/example.connector.json
 
 ## 认人与群名
 
-`/mcp` 上是 16 个工具：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`、`feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`、`feishu_tasklist_list`、`feishu_tasklist_list_tasks`。
+`/mcp` 上是 17 个工具：`feishu_send_reply`、`feishu_get_inbound_image`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`、`feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`、`feishu_tasklist_list`、`feishu_tasklist_list_tasks`。`feishu_get_inbound_image` 只读，只认 `relay_capability` 和从 1 开始的 `image_index`，不消费 capability。
 
 主动发信、绑定验证码和只读列群都在参数 `mcp_bearer` 里带这条绑定自己的 MCP Bearer。只填自己的钥匙，不要加 `Bearer` 前缀，不要写进仓库。填了但无效则失败关闭，错误码 `invalid_mcp_bearer`，不退回请求头。回复和跳过只认 `relay_capability`。
 

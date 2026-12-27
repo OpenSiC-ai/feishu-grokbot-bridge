@@ -2,7 +2,8 @@ import { capabilityRouteFromStoredChat } from "../feishu/task-event";
 import { directHourBucket } from "../lib/id";
 import type { KnownDirectTarget, OpenInboundConversation } from "../relay/direct-target";
 import { NOTICE_CLAIM_MS, SILENCE_NOTICE_MS } from "../relay/status-notice";
-import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
+import { parseStoredInboundImages, serializeStoredInboundImages } from "../feishu/inbound-images";
+import type { DispatchRecord, OutboundSendRecord, RelayContext, StoredInboundImage } from "../types";
 import {
   OwnerStoreError,
   shouldKeepExpiredForNotice,
@@ -46,6 +47,7 @@ function rowToContext(row: Record<string, unknown>): RelayContext {
     reactionMessageId: row.reaction_message_id ? String(row.reaction_message_id) : undefined,
     reactionState: reactionState(row.reaction_state),
     reactionError: row.reaction_error ? String(row.reaction_error) : undefined,
+    inboundImages: parseStoredInboundImages(row.inbound_images),
   };
 }
 
@@ -85,8 +87,8 @@ export class D1RelayStore implements RelayStore {
         `INSERT OR REPLACE INTO capabilities (
           capability_token, correlation_id, binding_id, feishu_app_id, grok_bot_id, chat_id, chat_kind,
           message_id, root_id, parent_id, sender_open_id, tenant_key, user_text,
-          mentioned_bot, created_at_ms, expires_at_ms, reply_completed
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          mentioned_bot, created_at_ms, expires_at_ms, reply_completed, inbound_images
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       )
       .bind(
         ctx.capabilityToken,
@@ -105,8 +107,16 @@ export class D1RelayStore implements RelayStore {
         ctx.mentionedBot ? 1 : 0,
         ctx.createdAtMs,
         ctx.expiresAtMs,
-        ctx.replyCompleted ? 1 : 0
+        ctx.replyCompleted ? 1 : 0,
+        serializeStoredInboundImages(ctx.inboundImages)
       )
+      .run();
+  }
+
+  async setInboundImages(capabilityToken: string, images: StoredInboundImage[]): Promise<void> {
+    await this.db
+      .prepare(`UPDATE capabilities SET inbound_images = ? WHERE capability_token = ?`)
+      .bind(serializeStoredInboundImages(images), capabilityToken)
       .run();
   }
 

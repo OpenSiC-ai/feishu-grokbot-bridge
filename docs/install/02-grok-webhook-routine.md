@@ -43,6 +43,8 @@
 
 在飞书里回答时，调用 MCP 工具 feishu_send_reply。只传 relay_capability 和 text。需要时可以传 format（auto、text、markdown）和 images（公网 https 图片）。不要传 chat_id、open_id、bot_id、message_id、union_id、user_id 或 receive_id。
 
+message.image_count 存在时，这条入站（或它引用的上一条）含图片。message.text 里的 [图片] 只是占位。要看见画面，按 1 到 image_count 调用只读工具 feishu_get_inbound_image，传入这次的 relay_capability 和 image_index。不要传 message_id 或 image_key。这个工具不消费 relay_capability，同一轮可以看多张。看完后仍用 feishu_send_reply 回复；本轮不回答时仍调用 feishu_skip_reply。没有 image_count 就不要调用取图工具。
+
 这一轮不在飞书回答时，调用 feishu_skip_reply，只传 relay_capability。这样中转会摘掉对方那条消息上的思考中表情，并且不发飞书消息。不要只保持沉默。JSON 里的 skip_if_no_reply 说的是同一件事。
 
 from_whom.is_owner 为 true 时，把对方当作这个 Grok Bot 的使用者在飞书里的分身。为 false 时按 from_whom.name 当作另一个人；没有名字时也不要当作使用者。只使用这个说话人自己的 prior_turns 和 earlier_summary。不要声称看过这个 Bot 的原生私聊全文，也不要在飞书里念出 open_id。
@@ -78,15 +80,15 @@ Bot 自己添加时：按官方方式添加一个不在目录里的远程 MCP，
 
 自定义连接器是账号共用的。所以例程指令里，主动发信、绑定验证码和只读列群都要在参数 `mcp_bearer` 里再带上这条绑定自己的钥匙。回复和跳过只认 `relay_capability`，不认这把钥匙。
 
-接上之后，这个连接器应看到 16 个工具：`feishu_send_reply`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`、`feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`、`feishu_tasklist_list`、`feishu_tasklist_list_tasks`。少了名字时，先刷新或重连这条自定义连接器，再保存例程。不要把缺的工具换成别的调用。
+接上之后，这个连接器应看到 17 个工具：`feishu_send_reply`、`feishu_get_inbound_image`、`feishu_skip_reply`、`feishu_send_direct`、`feishu_owner_code`、`feishu_list_chats`、`feishu_task_get`、`feishu_task_list_comments`、`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_task_comment`、`feishu_task_complete`、`feishu_task_update`、`feishu_task_append_steps`、`feishu_task_setup`、`feishu_tasklist_list`、`feishu_tasklist_list_tasks`。少了名字时，先刷新或重连这条自定义连接器，再保存例程。不要把缺的工具换成别的调用。
 
 添加连接器不会创建例程。创建例程也不会添加连接器。
 
 ## 怎样算做完
 
-- 有一条启用中的例程，触发只有 webhook，指令就是上面那一段，含 `feishu.chat_name`、`feishu_list_chats`、`feishu.task` 和 `feishu.tasklist_patrol`。巡检段写明：信息完整时只 `feishu_skip_reply`，有问题或缺信息才对那一条 `task_guid` 评论或补描述。
+- 有一条启用中的例程，触发只有 webhook，指令就是上面那一段，含 `feishu.chat_name`、`feishu_list_chats`、`feishu.task`、`feishu.tasklist_patrol` 和 `message.image_count`。巡检段写明：信息完整时只 `feishu_skip_reply`，有问题或缺信息才对那一条 `task_guid` 评论或补描述。有图时先按 `image_index` 调用 `feishu_get_inbound_image`。
 - 已经读到 webhook URL 和 webhook Bearer，或已经停下来请用户从面板复制。没有编造。
-- 自定义连接器的 Server URL 是这个源站的 `/mcp`，请求头 Bearer 是即将写入 `mcp_http_bearer` 的那一串，并且能看到上面 16 个工具。
+- 自定义连接器的 Server URL 是这个源站的 `/mcp`，请求头 Bearer 是即将写入 `mcp_http_bearer` 的那一串，并且能看到上面 17 个工具。
 - 还没有把这些值写进 D1。那一步在 Cloudflare 说明的「登记一条绑定」，要等飞书说明交出应用身份之后一起写入。
 - 没有向飞书或中转发送真实业务消息。
 
@@ -112,17 +114,24 @@ Bot 自己添加时：按官方方式添加一个不在目录里的远程 MCP，
 需要读任务、列评论、列出或刷新附件、另发评论、完成或重开、改标题或描述、追加执行步骤时，用 feishu_task_get、feishu_task_list_comments、feishu_task_list_attachments、feishu_task_get_attachment、feishu_task_comment、feishu_task_complete、feishu_task_update、feishu_task_append_steps。这些工具都带 mcp_bearer，不传 open_id。要查看当前应用能看到的任务清单，用 feishu_tasklist_list；要看某一清单里的任务摘要，用 feishu_tasklist_list_tasks，传 tasklist_guid。两个都只读，带 mcp_bearer，不返回 open_id。可选 page_size（1 到 50，省略为 20）和 page_token。completed 省略则不过滤，false 只看未完成，true 只看已完成。列出附件传 task_guid，可选 page_size（1 到 50，省略为 20）。刷新某一个附件的临时下载链接时只传 attachment_guid，不要传 task_guid。两个附件工具只读，不返回 open_id 或上传者 id。应用发布、补齐任务权限并且出站已经打开之后，调用一次 feishu_task_setup 完成智能体注册和任务订阅。重复调用是安全的。出站还关着时这一步会失败。
 ```
 
-刷新之后应看到上面那张表里的 16 个名字。`feishu_list_chats` 是只读列群，不是发信工具。`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_tasklist_list` 和 `feishu_tasklist_list_tasks` 也是只读。任务工具不返回 `open_id` 或上传者 id。临时下载链接约 3 分钟有效，过期用 `feishu_task_get_attachment` 刷新。
+若文末还没有入站看图说明，把下面这一段追加到现有 webhook 例程指令的末尾。已经有同样的句子时，不要再贴一份。
 
-清单巡检快照是 `worker/migrations/0012_tasklist_patrol_snapshot.sql`。已有库还没有这张表时，切流用 D1 HTTP query API 一次一条语句建表，不要 `wrangler d1 migrations apply --remote`，也不要 `wrangler deploy`。也不向飞书发测试消息。Worker 侧的切流和两条 Cron 在 [01-cloudflare.md](01-cloudflare.md) 的「已有线上 Worker 升级」。飞书权限若还缺 `im:chat:readonly`、`task:comment:read`、`task:attachment:read` 或 `task:tasklist:read`，回到飞书说明补齐并重新发布版本，然后调用 `feishu_task_setup`。没有附件读取权限时，任务仍会派发，附件栏写暂时无法读取。没有清单读取权限时，巡检跳过该机器人。
+```text
+message.image_count 存在时，这条入站（或它引用的上一条）含图片。message.text 里的 [图片] 只是占位。要看见画面，按 1 到 image_count 调用只读工具 feishu_get_inbound_image，传入这次的 relay_capability 和 image_index。不要传 message_id 或 image_key。这个工具不消费 relay_capability，同一轮可以看多张。看完后仍用 feishu_send_reply 回复；本轮不回答时仍调用 feishu_skip_reply。没有 image_count 就不要调用取图工具。
+```
 
-## 16 个 MCP 工具
+刷新之后应看到上面那张表里的 17 个名字。`feishu_list_chats` 是只读列群，不是发信工具。`feishu_get_inbound_image` 只读查看本轮入站图片，不消费 `relay_capability`。`feishu_task_list_attachments`、`feishu_task_get_attachment`、`feishu_tasklist_list` 和 `feishu_tasklist_list_tasks` 也是只读。任务工具不返回 `open_id` 或上传者 id。临时下载链接约 3 分钟有效，过期用 `feishu_task_get_attachment` 刷新。
+
+清单巡检快照是 `worker/migrations/0012_tasklist_patrol_snapshot.sql`。入站图片列是 `worker/migrations/0013_inbound_images.sql`。已有库还没有这张表或这一列时，切流用 D1 HTTP query API 一次一条语句补上，不要 `wrangler d1 migrations apply --remote`，也不要 `wrangler deploy`。也不向飞书发测试消息。Worker 侧的切流和两条 Cron 在 [01-cloudflare.md](01-cloudflare.md) 的「已有线上 Worker 升级」。飞书权限若还缺 `im:chat:readonly`、`task:comment:read`、`task:attachment:read` 或 `task:tasklist:read`，回到飞书说明补齐并重新发布版本，然后调用 `feishu_task_setup`。没有附件读取权限时，任务仍会派发，附件栏写暂时无法读取。没有清单读取权限时，巡检跳过该机器人。
+
+## 17 个 MCP 工具
 
 名字、参数和脱敏以 Worker 注册时的说明为准。全部不接收 `chat_id`、`open_id`、`user_id` 或 `union_id`。任务工具的返回里也没有这些 id。出站开关关闭时，任务工具不会访问飞书。
 
 | 工具 | 必填参数 | 可选参数 | 作用 |
 | --- | --- | --- | --- |
 | `feishu_send_reply` | `relay_capability`、`text` | `format`（`auto` / `text` / `markdown`）、`images`（最多 4 张 https 图片或 `image_key`） | 把回复送回这次入站。聊天入站发回原会话。`event` 为 `feishu.task` 时把正文写成该任务的评论，不接受图片。巡检入站不要用它。`idempotency_key` 会被忽略 |
+| `feishu_get_inbound_image` | `relay_capability`、`image_index`（从 1 开始） | 无 | 只读。返回这一张入站图片的 MCP 图片内容，模型可以直接看到画面。不返回 `message_id` 或 `image_key`。不消费 `relay_capability`。没有图、序号越界、图片超过 10 MB、权限不足或拉取失败时返回明确错误码 |
 | `feishu_skip_reply` | `relay_capability` | 无 | 本轮不回复。聊天入站只摘掉思考中表情。任务入站只核销 capability，不发评论。巡检不处理时也用它 |
 | `feishu_send_direct` | `text`、`idempotency_key` | `format`、`images`、`target`（显示名或别名）、`mcp_bearer` | 主动发到本绑定的单聊或群。只认显示名。不消费 `relay_capability` |
 | `feishu_owner_code` | 无 | `mcp_bearer`、`replace_owner` | 取绑定所有者验证码。只在用户这次明确要求查询或完成绑定时调用。验证码不要写进飞书 |

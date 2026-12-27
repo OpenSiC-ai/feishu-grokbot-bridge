@@ -80,6 +80,7 @@ mcp:
   bearer_secret_name: RELAY_MCP_HTTP_BEARER
   tools:
     - feishu_send_reply
+    - feishu_get_inbound_image
     - feishu_skip_reply
     - feishu_send_direct
     - feishu_owner_code
@@ -95,7 +96,7 @@ mcp:
     - feishu_task_setup
     - feishu_tasklist_list
     - feishu_tasklist_list_tasks
-  # 十六个工具。feishu_list_chats 只读，认人用 mcp_bearer，只返回已加入群的显示名，不返回 chat_id。
+  # 十七个工具。feishu_get_inbound_image 只读，只认 relay_capability 和从 1 开始的 image_index，不消费 capability。feishu_list_chats 只读，认人用 mcp_bearer，只返回已加入群的显示名，不返回 chat_id。
   # feishu_tasklist_list 与 feishu_tasklist_list_tasks 只读，认人同样用 mcp_bearer，不返回 open_id。event 为 feishu.tasklist_patrol 时，信息完整就只调用 feishu_skip_reply。有问题或缺信息时才对 changes 里的 task_guid 调用 feishu_task_comment 或 feishu_task_update，不要用 feishu_send_reply。
   # 任务工具认人同样用 mcp_bearer。feishu_task_get_attachment 只传 attachment_guid，用来刷新约 3 分钟有效的临时下载链接。feishu_tasklist_list_tasks 传 tasklist_guid。feishu_task_setup 与 feishu_tasklist_list 不传任务 id。其余任务工具传 task_guid。不返回 open_id 或上传者 id。event 为 feishu.task 时用 feishu_send_reply 写评论。附件读不到也不要停住。feishu_task_update 不能改截止时间。发布并打开出站后调用一次 feishu_task_setup。
   # feishu_send_direct 主动发信在参数 mcp_bearer 里带调用方自己的 MCP Bearer；省略才沿用请求头。交叉会话守卫已在代码里。群 @ 临时近期上下文，以及单聊引用回复的 message.replied_to，都尚未部署，见 docs/STAGE_FEISHU_CHAT_ZH.md

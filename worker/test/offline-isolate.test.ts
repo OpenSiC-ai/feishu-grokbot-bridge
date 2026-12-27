@@ -10,6 +10,7 @@ describe("offline store prior_turns", () => {
       readFileSync(new URL("../migrations/0003_thinking_reaction.sql", import.meta.url), "utf8"),
       readFileSync(new URL("../migrations/0004_direct_targets.sql", import.meta.url), "utf8"),
       readFileSync(new URL("../migrations/0005_status_notice.sql", import.meta.url), "utf8"),
+      readFileSync(new URL("../migrations/0013_inbound_images.sql", import.meta.url), "utf8"),
     ].join("\n");
     const report = await runTurnIsolation(schema);
     expect(report.ok).toBe(true);

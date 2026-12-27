@@ -42,9 +42,9 @@ https://<自定义主机名>/feishu/<binding_id>/events
 | `im:message.group_msg.include_bot:read` | 接收群里用户和其他机器人的消息，不含这个机器人自己发出的。同样不会让中转去回答没有 @ 到它的消息 |
 | `im:message.p2p_msg:readonly` | 接收发给机器人的单聊 |
 | `im:message.reactions:write_only` | 在用户那条消息上添加和去掉思考中表情 |
-| `im:message:readonly` | 读取被回复的那条消息 |
+| `im:message:readonly` | 读取被回复的那条消息，以及下载入站消息里的图片原图（`GET /open-apis/im/v1/messages/:message_id/resources/:file_key?type=image`）。不要为此改开更宽的 `im:message` |
 | `im:message:send_as_bot` | 以机器人身份发消息 |
-| `im:resource` | 上传图片或文件并在回复里显示。飞书已不再接受旧权限 `im:resource:upload`，不要改开 `im:message` |
+| `im:resource` | 上传图片或文件并在回复里显示。飞书已不再接受旧权限 `im:resource:upload`，不要改开 `im:message`。入站看图走上面的 `im:message:readonly`，不另开权限 |
 | `task:task:read` | 读取任务详情。订阅 `task.task.update_user_access_v2` 和调用任务订阅接口也要它。必须单独开通 |
 | `task:task:write` | 注册任务智能体、更新标题和描述、完成或重新打开、写执行步骤。`write` 不能代替上面的 `read` |
 | `task:comment:read` | 列出任务评论（`GET /open-apis/task/v2/comments`）。巡检也靠它判断有没有新评论 |

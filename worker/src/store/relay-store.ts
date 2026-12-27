@@ -1,6 +1,6 @@
 import type { KnownDirectTarget, OpenInboundConversation } from "../relay/direct-target";
 import { NOTICE_CLAIM_MS, SILENCE_NOTICE_MS } from "../relay/status-notice";
-import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
+import type { DispatchRecord, OutboundSendRecord, RelayContext, StoredInboundImage } from "../types";
 
 export type OutboundClaim = "claimed" | "duplicate" | "in_flight" | "capability_consumed" | "unknown_outcome";
 
@@ -42,6 +42,8 @@ export interface RelayStore {
     details?: { reactionId?: string; messageId?: string; error?: string }
   ): Promise<void>;
   getContext(token: string, nowMs: number): Promise<RelayContext | undefined>;
+  /** Replace image refs for this wake. Missing column is treated as a store failure by D1. */
+  setInboundImages(capabilityToken: string, images: StoredInboundImage[]): Promise<void>;
   /** Includes expired rows. Does not delete. */
   getContextAny(token: string): Promise<RelayContext | undefined>;
   getContextByCorrelation(correlationId: string, nowMs: number): Promise<RelayContext | undefined>;

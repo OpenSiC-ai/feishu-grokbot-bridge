@@ -53,6 +53,18 @@ export type RelayContext = {
   taskGuid?: string;
   /** HTTPS Feishu or Lark task link, when the task payload included one. */
   taskUrl?: string;
+  /**
+   * Image refs for this wake. Stored on the capability row only.
+   * Never copied into the Grok dispatch JSON or an MCP argument/result field.
+   */
+  inboundImages?: StoredInboundImage[];
+};
+
+/** One fetchable image on this wake. `messageId` and `imageKey` stay inside the relay. */
+export type StoredInboundImage = {
+  messageId: string;
+  imageKey: string;
+  source: "inbound" | "replied";
 };
 
 /**
@@ -186,6 +198,16 @@ export type GrokWebhookDispatchBody = {
     replied_to?: { speaker: string; text: string };
     /** Redacted reason when group history could not be loaded. Ingress still proceeds. */
     group_history_error?: "feishu_group_history_permission" | "feishu_group_history_unavailable";
+    /**
+     * How many inbound (and quoted) images this wake can fetch.
+     * Present only when at least one image ref was stored. Never an image_key.
+     */
+    image_count?: number;
+    /**
+     * Tells the routine to call feishu_get_inbound_image.
+     * Present only together with image_count. Not copied into message.text.
+     */
+    see_images?: string;
   };
 };
 
@@ -219,4 +241,6 @@ export type ParsedFeishuMessage = {
   senderName?: string;
   /** Present only when the inbound event includes a group display name. Never an ID. */
   chatName?: string;
+  /** Image keys from this inbound image or post. Never dispatched. */
+  inboundImageKeys?: string[];
 };

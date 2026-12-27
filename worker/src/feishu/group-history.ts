@@ -1,5 +1,6 @@
 import type { BindingConfig } from "../config";
-import type { ParsedFeishuMessage } from "../types";
+import type { ParsedFeishuMessage, StoredInboundImage } from "../types";
+import { extractInboundImageKeys, storedInboundImages } from "./inbound-images";
 import { fetchTenantToken, fetchWithTimeout, feishuOrigin } from "./tenant";
 
 export const GROUP_HISTORY_PAGE_SIZE = 20;
@@ -22,6 +23,8 @@ export type GroupMentionContext = {
   group_recent?: GroupContextLine[];
   replied_to?: GroupContextLine;
   group_history_error?: GroupHistoryPublicError;
+  /** Image refs from the quoted parent. Not copied into the dispatch JSON. */
+  repliedImages?: StoredInboundImage[];
 };
 
 export type GroupHistoryDeps = {
@@ -74,6 +77,12 @@ export async function loadGroupMentionContext(
     } else if (!parent.item.deleted) {
       const line = toContextLine(parent.item, parsed, deps.botOpenId, REPLIED_TO_MAX_CHARS);
       if (line) result.replied_to = line;
+      const repliedImages = storedInboundImages(
+        parent.item.messageId,
+        extractInboundImageKeys(parent.item.msgType, parent.item.content),
+        "replied"
+      );
+      if (repliedImages.length) result.repliedImages = repliedImages;
     }
   }
 
@@ -83,6 +92,8 @@ export async function loadGroupMentionContext(
 export type DirectReplyContext = {
   replied_to?: GroupContextLine;
   error?: GroupHistoryPublicError;
+  /** Image refs from the quoted parent. Not copied into the dispatch JSON. */
+  repliedImages?: StoredInboundImage[];
 };
 
 /**
@@ -117,7 +128,15 @@ export async function loadDirectReplyContext(
   }
   if (parent.item.deleted) return {};
   const line = toContextLine(parent.item, parsed, deps.botOpenId, REPLIED_TO_MAX_CHARS);
-  return line ? { replied_to: line } : {};
+  const repliedImages = storedInboundImages(
+    parent.item.messageId,
+    extractInboundImageKeys(parent.item.msgType, parent.item.content),
+    "replied"
+  );
+  return {
+    ...(line ? { replied_to: line } : {}),
+    ...(repliedImages.length ? { repliedImages } : {}),
+  };
 }
 
 type RawHistoryMessage = {
