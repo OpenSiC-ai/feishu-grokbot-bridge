@@ -73,6 +73,31 @@ describe("dispatch body order and history budget", () => {
     expect(parsed.message.text).toBe("这一轮");
     expect(parsed.message.prior_turns).toEqual(["user:上一句", "assistant:上一答"]);
     expect(parsed.message.earlier_summary).toBeUndefined();
+    expect(raw).not.toContain("image_count");
+    expect(raw).not.toContain("see_images");
+  });
+
+  it("adds image_count and see_images only when the wake has pictures", () => {
+    const withImages = buildGrokDispatchBody({
+      capabilityToken: CAPABILITY,
+      correlationId: CORRELATION,
+      bindingId: "pilot-jiang-sicheng",
+      grokBotId: "3d97dad9-8a42-4cce-8c47-45d2bb72906d",
+      feishuAppId: "cli_vitestnotarealapp",
+      chatId: "oc_chat",
+      chatKind: "p2p",
+      messageId: "om_currentmessage",
+      senderOpenId: "ou_sender",
+      mentionedBot: false,
+      fromWhom: { openId: "ou_sender", isOwner: false },
+      text: "[图片]",
+      priorTurns: [],
+      imageCount: 2,
+    });
+    expect(withImages.message.image_count).toBe(2);
+    expect(withImages.message.see_images).toContain("feishu_get_inbound_image");
+    expect(withImages.message.see_images).toContain("从 1 到 2");
+    expect(JSON.stringify(withImages)).not.toContain("img_");
   });
 
   it("keeps a short extract of dropped turns and the recent lines verbatim", () => {

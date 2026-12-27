@@ -1,6 +1,6 @@
 import { directHourBucket } from "../lib/id";
 import type { KnownDirectTarget, OpenInboundConversation } from "../relay/direct-target";
-import type { DispatchRecord, OutboundSendRecord, RelayContext } from "../types";
+import type { DispatchRecord, OutboundSendRecord, RelayContext, StoredInboundImage } from "../types";
 import { timingSafeEqualString } from "../feishu/crypto";
 import {
   shouldKeepExpiredForNotice,
@@ -53,6 +53,13 @@ export class MemoryRelayStore implements RelayStore {
     } else if (state === "cleared") {
       ctx.reactionError = undefined;
     }
+    this.capabilities.set(capabilityToken, ctx);
+  }
+
+  async setInboundImages(capabilityToken: string, images: StoredInboundImage[]): Promise<void> {
+    const ctx = this.capabilities.get(capabilityToken);
+    if (!ctx) return;
+    ctx.inboundImages = images.length ? images : undefined;
     this.capabilities.set(capabilityToken, ctx);
   }
 

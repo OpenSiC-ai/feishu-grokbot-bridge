@@ -32,6 +32,12 @@ import {
   usableChatDisplayName,
 } from "../feishu/joined-chat-lookup";
 import { loadDirectReplyContext, loadGroupMentionContext } from "../feishu/group-history";
+import {
+  bytesToBase64,
+  downloadInboundMessageImage,
+  mergeInboundImages,
+  storedInboundImages,
+} from "../feishu/inbound-images";
 import { mergeContactAndJoinedChatLookups } from "./merge-direct-lookups";
 import { sendFeishuComposedDirect } from "../feishu/direct-send";
 import { sendFeishuComposedReply, sendFeishuTextReply } from "../feishu/reply";
@@ -81,7 +87,7 @@ import {
   type KnownDirectTarget,
   type ResolvedDirectTarget,
 } from "./direct-target";
-import type { OwnerBindDispatch, ParsedFeishuMessage, RelayContext } from "../types";
+import type { OwnerBindDispatch, ParsedFeishuMessage, RelayContext, StoredInboundImage } from "../types";
 
 export type RelayOrchestratorDeps = {
   config: RelayConfig;
@@ -139,6 +145,7 @@ export class RelayOrchestrator {
 
     const capabilityToken = newCapabilityToken();
     const correlationId = newCorrelationId();
+    const inboundImages = storedInboundImages(parsed.messageId, parsed.inboundImageKeys ?? [], "inbound");
     const ctx: RelayContext = {
       capabilityToken,
       correlationId,
@@ -157,6 +164,7 @@ export class RelayOrchestrator {
       expiresAtMs: now + this.deps.config.capabilityTtlMs,
       mentionedBot: parsed.mentionedBot,
       replyCompleted: false,
+      ...(inboundImages.length ? { inboundImages } : {}),
     };
     await this.deps.store.putContext(ctx);
     const chatNamePromise = this.resolveGroupChatName(binding, parsed);
@@ -183,6 +191,7 @@ export class RelayOrchestrator {
     let groupRecent: Parameters<typeof buildGrokDispatchBody>[0]["groupRecent"];
     let repliedTo: Parameters<typeof buildGrokDispatchBody>[0]["repliedTo"];
     let groupHistoryError: Parameters<typeof buildGrokDispatchBody>[0]["groupHistoryError"];
+    let repliedImages: StoredInboundImage[] | undefined;
     if (parsed.chatKind === "group" && parsed.mentionedBot) {
       try {
         const groupContext = await loadGroupMentionContext(binding, parsed, {
@@ -192,6 +201,7 @@ export class RelayOrchestrator {
         groupRecent = groupContext.group_recent;
         repliedTo = groupContext.replied_to;
         groupHistoryError = groupContext.group_history_error;
+        repliedImages = groupContext.repliedImages;
         if (groupHistoryError) {
           this.logGroupHistory(groupHistoryError);
         }
@@ -206,10 +216,15 @@ export class RelayOrchestrator {
           botOpenId: binding.botOpenId,
         });
         repliedTo = direct.replied_to;
+        repliedImages = direct.repliedImages;
         if (direct.error) this.logReplyParent(direct.error);
       } catch {
         this.logReplyParent("feishu_group_history_unavailable");
       }
+    }
+    const wakeImages = mergeInboundImages(inboundImages, repliedImages);
+    if (wakeImages.length !== inboundImages.length) {
+      await this.deps.store.setInboundImages(capabilityToken, wakeImages);
     }
 
     const ownerOpenId = await this.deps.store.getBindingOwner(binding.bindingId);
@@ -251,6 +266,8 @@ export class RelayOrchestrator {
       groupRecent,
       repliedTo,
       groupHistoryError,
+      imageCount: wakeImages.length || undefined,
+      includesRepliedImages: wakeImages.some((item) => item.source === "replied"),
     });
 
     const dispatch = await dispatchGrokRoutineWebhook(binding, body, {
@@ -862,6 +879,61 @@ export class RelayOrchestrator {
         })
       );
     }
+  }
+
+  /**
+   * Read one inbound image for this wake. Does not consume relay_capability.
+   * The result is for the MCP image block; message_id and image_key stay off it.
+   */
+  async getInboundImage(args: { capabilityToken: string; imageIndex: number }): Promise<
+    | {
+        ok: true;
+        imageIndex: number;
+        imageCount: number;
+        mimeType: string;
+        data: string;
+        source: StoredInboundImage["source"];
+      }
+    | {
+        ok: false;
+        error:
+          | "invalid_or_expired_capability"
+          | "binding_not_found"
+          | "tenant_mismatch"
+          | "invalid_image_index"
+          | "no_inbound_images"
+          | "image_index_out_of_range"
+          | "feishu_inbound_image_not_configured"
+          | "feishu_token_failed"
+          | "feishu_inbound_image_permission"
+          | "feishu_inbound_image_too_large"
+          | "feishu_inbound_image_rejected"
+          | "feishu_inbound_image_unavailable";
+      }
+  > {
+    if (!Number.isInteger(args.imageIndex) || args.imageIndex < 1) {
+      return { ok: false, error: "invalid_image_index" };
+    }
+    const now = this.nowMs();
+    const ctx = await this.deps.store.getContext(args.capabilityToken, now);
+    if (!ctx) return { ok: false, error: "invalid_or_expired_capability" };
+    const binding = this.deps.config.bindings.find((item) => item.bindingId === ctx.bindingId);
+    if (!binding) return { ok: false, error: "binding_not_found" };
+    if (binding.feishuAppId !== ctx.feishuAppId) return { ok: false, error: "tenant_mismatch" };
+    const images = ctx.inboundImages ?? [];
+    if (images.length === 0) return { ok: false, error: "no_inbound_images" };
+    if (args.imageIndex > images.length) return { ok: false, error: "image_index_out_of_range" };
+    const image = images[args.imageIndex - 1]!;
+    const downloaded = await downloadInboundMessageImage(binding, image, { fetchImpl: this.deps.fetchImpl });
+    if (!downloaded.ok) return downloaded;
+    return {
+      ok: true,
+      imageIndex: args.imageIndex,
+      imageCount: images.length,
+      mimeType: downloaded.mime,
+      data: bytesToBase64(downloaded.bytes),
+      source: image.source,
+    };
   }
 
   async completeFeishuReply(args: {

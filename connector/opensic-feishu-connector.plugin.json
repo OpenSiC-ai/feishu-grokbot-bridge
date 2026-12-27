@@ -21,6 +21,7 @@
     "auth": "Authorization: Bearer <RELAY_MCP_HTTP_BEARER>",
     "tools": [
       "feishu_send_reply",
+      "feishu_get_inbound_image",
       "feishu_skip_reply",
       "feishu_send_direct",
       "feishu_owner_code",

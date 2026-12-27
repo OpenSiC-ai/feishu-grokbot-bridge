@@ -316,9 +316,10 @@ describe("feishu task workerd", () => {
 
     const client = await connectMcpClient(worker, BEARER, "task-workerd");
     const names = (await client.listTools()).tools.map((tool) => tool.name);
-    expect(names).toHaveLength(16);
+    expect(names).toHaveLength(17);
     for (const name of [
       "feishu_send_reply",
+      "feishu_get_inbound_image",
       "feishu_skip_reply",
       "feishu_send_direct",
       "feishu_owner_code",

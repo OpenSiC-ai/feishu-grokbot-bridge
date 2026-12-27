@@ -73,7 +73,7 @@
 
 ### 4. 按顺序执行迁移
 
-迁移文件在 `worker/migrations/`，按文件名顺序执行到最新的 `0012_tasklist_patrol_snapshot.sql`。不要停在更早的编号。顺序是：
+迁移文件在 `worker/migrations/`，按文件名顺序执行到最新的 `0013_inbound_images.sql`。不要停在更早的编号。顺序是：
 
 1. `0001_relay_schema.sql`
 2. `0002_placeholder_message.sql`
@@ -87,6 +87,7 @@
 10. `0010_binding_owner.sql`
 11. `0011_binding_owner_challenge.sql`
 12. `0012_tasklist_patrol_snapshot.sql`（小时级清单巡检的快照表 `tasklist_patrol_snapshot`）
+13. `0013_inbound_images.sql`（给 `capabilities` 增加 `inbound_images` 列，保存本轮入站图片引用。不把 `message_id` 或 `image_key` 派发给 Bot）
 
 每个文件里用分号分开的语句，一次请求只发一条。去掉整行都是 `--` 注释的内容，不要把注释当 SQL。请求体是 `{ "sql": "<这一条语句>" }`，路径是 `POST .../d1/database/{database_id}/query`。
 
@@ -315,6 +316,7 @@ WHERE binding_id = ?
 6. 再对同一个自定义主机名请求一次 `GET /healthz`。四个开关应与更新前一致，除非用户正在做下一节。
 7. 确认 Cron。`GET .../schedules`。结果里必须同时有 `* * * * *` 和 `0 * * * *`。缺小时级那条时，用第 7 步「打开两条 Cron」的 PUT 把两条一起写上。不要只 PUT 一条，那会删掉另一条。不要用 `wrangler deploy` 补 cron。
 8. 确认清单巡检的表。对已有 D1 发一条只读查询：`SELECT 1 FROM tasklist_patrol_snapshot LIMIT 1`。表不存在就按「按顺序执行迁移」的方式，只补 `worker/migrations/0012_tasklist_patrol_snapshot.sql` 里的两条语句（`CREATE TABLE` 和 `CREATE INDEX`），一次请求一条。表已经在就不要再执行。不要 DROP，不要改已有列，不要 `wrangler d1 migrations apply --remote`。
+9. 确认入站图片列。对已有 D1 发一条只读查询：`SELECT inbound_images FROM capabilities LIMIT 1`。列不存在就按「按顺序执行迁移」的方式，只补 `worker/migrations/0013_inbound_images.sql` 里的那一条 `ALTER TABLE`。列已经在就不要再执行。不要 DROP，不要改已有列。
 
 单任务实时事件不新增表。`capabilities.chat_kind` 多了一个值 `task`，`chat_id` 写成 `task:<task_guid>`。巡检差异的 capability 使用已有行，`chat_kind` 存成 `tasklist`。已有的 `p2p` 和 `group` 行保持原样。
 

@@ -43,6 +43,36 @@ const FEISHU_SEND_REPLY_INPUT = {
   required: ["relay_capability", "text"],
 };
 
+const FEISHU_GET_INBOUND_IMAGE_INPUT = {
+  type: "object" as const,
+  additionalProperties: false,
+  properties: {
+    relay_capability: {
+      type: "string",
+      description: "这次飞书入站 JSON 开头的 relay_capability，原样传入。",
+    },
+    image_index: {
+      type: "integer",
+      minimum: 1,
+      description: "本条入站可看图片的序号，从 1 开始。数量见派发 JSON 的 message.image_count。不要传 message_id 或 image_key。",
+    },
+  },
+  required: ["relay_capability", "image_index"],
+};
+
+const GET_INBOUND_IMAGE_FORBIDDEN_KEYS = [
+  "message_id",
+  "image_key",
+  "file_key",
+  "img_key",
+  "chat_id",
+  "open_id",
+  "bot_id",
+  "union_id",
+  "user_id",
+  "receive_id",
+] as const;
+
 const FEISHU_SKIP_REPLY_INPUT = {
   type: "object" as const,
   additionalProperties: false,
@@ -206,6 +236,30 @@ export async function handleListChatsCall(
   return orchestrator.listJoinedChats(identity.bindingId);
 }
 
+export function readGetInboundImageArgs(
+  raw: Record<string, unknown> | undefined
+):
+  | { ok: true; capabilityToken: string; imageIndex: number }
+  | {
+      ok: false;
+      error: "unexpected_recipient_field" | "unexpected_field" | "invalid_or_expired_capability" | "invalid_image_index";
+    } {
+  if (raw && GET_INBOUND_IMAGE_FORBIDDEN_KEYS.some((key) => Object.prototype.hasOwnProperty.call(raw, key))) {
+    return { ok: false, error: "unexpected_recipient_field" };
+  }
+  if (forbiddenRecipientFields(raw).length) return { ok: false, error: "unexpected_recipient_field" };
+  if (raw && Object.keys(raw).some((key) => key !== "relay_capability" && key !== "image_index")) {
+    return { ok: false, error: "unexpected_field" };
+  }
+  const token = typeof raw?.relay_capability === "string" ? raw.relay_capability.trim() : "";
+  if (!token) return { ok: false, error: "invalid_or_expired_capability" };
+  const imageIndex = raw?.image_index;
+  if (typeof imageIndex !== "number" || !Number.isInteger(imageIndex) || imageIndex < 1) {
+    return { ok: false, error: "invalid_image_index" };
+  }
+  return { ok: true, capabilityToken: token, imageIndex };
+}
+
 export function readSkipReplyArgs(
   raw: Record<string, unknown> | undefined
 ): { ok: true; capabilityToken: string } | { ok: false; error: "unexpected_recipient_field" | "invalid_or_expired_capability" } {
@@ -244,6 +298,38 @@ export function buildMcpServer(orchestrator: RelayOrchestrator, callerBindingId:
       return {
         content: [{ type: "text", text: JSON.stringify(result) }],
         isError: !result.ok,
+      };
+    }
+  );
+
+  server.registerTool(
+    "feishu_get_inbound_image",
+    {
+      description:
+        "只读查看这次飞书入站里的一张图片。只认 relay_capability 和 image_index（从 1 开始，上限是派发 JSON 的 message.image_count）。不要传 message_id、image_key、file_key、chat_id 或 open_id。成功时返回 MCP 图片内容，模型可以直接看到画面。本工具不消费、不失效 relay_capability，同一轮可以看多张，看完后仍用 feishu_send_reply 回复，或本轮不回答时调用 feishu_skip_reply。引用或回复一条图片消息时，被回复消息里的图片排在本条图片之后。没有图片、序号越界、图片过大、权限不足或拉取失败时返回明确错误码。",
+      inputSchema: fromJsonSchema<{ relay_capability: string; image_index: number }>(FEISHU_GET_INBOUND_IMAGE_INPUT),
+    },
+    async (raw) => {
+      const parsed = readGetInboundImageArgs(raw as Record<string, unknown>);
+      if (!parsed.ok) {
+        return { content: [{ type: "text", text: JSON.stringify(parsed) }], isError: true };
+      }
+      const result = await orchestrator.getInboundImage({
+        capabilityToken: parsed.capabilityToken,
+        imageIndex: parsed.imageIndex,
+      });
+      if (!result.ok) {
+        return { content: [{ type: "text", text: JSON.stringify(result) }], isError: true };
+      }
+      const origin = result.source === "replied" ? "被回复消息里的" : "本条入站的";
+      return {
+        content: [
+          {
+            type: "text",
+            text: `这是${origin}第 ${result.imageIndex} 张图片，共 ${result.imageCount} 张。看完后仍用 feishu_send_reply 回复。`,
+          },
+          { type: "image", data: result.data, mimeType: result.mimeType },
+        ],
       };
     }
   );

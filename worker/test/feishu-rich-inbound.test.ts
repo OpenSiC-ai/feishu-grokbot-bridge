@@ -137,7 +137,7 @@ async function dispatch(event: unknown) {
   expect(webhook).toBeTruthy();
   const envelope = JSON.parse(webhook!.body) as {
     event: string;
-    message: { text: string };
+    message: { text: string; image_count?: number; see_images?: string };
     feishu: { message_id: string; mentioned_bot: boolean; chat_kind: string };
   };
   return { parsed, result, envelope, store };
@@ -215,6 +215,8 @@ describe("feishu post and image inbound", () => {
     expect(envelope.feishu.mentioned_bot).toBe(true);
     expect(envelope.feishu.chat_kind).toBe("group");
     expect(envelope.message.text).toBe(parsed.message.text);
+    expect(envelope.message.image_count).toBe(1);
+    expect(envelope.message.see_images).toContain("feishu_get_inbound_image");
     expect(JSON.stringify(envelope.message)).not.toContain(IMAGE_KEY);
     const turns = await store.getTurns(
       FEISHU_FIXTURE.bindingId,
@@ -335,6 +337,8 @@ describe("feishu post and image inbound", () => {
     expect(result.action).toBe("dispatched");
     expect(envelope.feishu.mentioned_bot).toBe(true);
     expect(envelope.message.text).toBe("[图片]");
+    expect(envelope.message.image_count).toBe(1);
+    expect(envelope.message.see_images).toContain("feishu_get_inbound_image");
     expect(JSON.stringify(envelope)).not.toContain(LONE_IMAGE_KEY);
   });
 

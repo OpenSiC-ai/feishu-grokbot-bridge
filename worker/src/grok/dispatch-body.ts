@@ -1,3 +1,4 @@
+import { inboundImageHint } from "../feishu/inbound-images";
 import type {
   ChatKind,
   FromWhom,
@@ -161,6 +162,8 @@ export function buildGrokDispatchBody(args: {
   repliedTo?: GrokWebhookDispatchBody["message"]["replied_to"];
   groupHistoryError?: GrokWebhookDispatchBody["message"]["group_history_error"];
   ownerBind?: OwnerBindDispatch;
+  imageCount?: number;
+  includesRepliedImages?: boolean;
 }): GrokWebhookDispatchBody {
   const history = boundDispatchHistory(args.priorTurns);
   const message: GrokWebhookDispatchBody["message"] = { text: args.text };
@@ -169,6 +172,10 @@ export function buildGrokDispatchBody(args: {
   if (args.groupRecent?.length) message.group_recent = args.groupRecent;
   if (args.repliedTo) message.replied_to = args.repliedTo;
   if (args.groupHistoryError) message.group_history_error = args.groupHistoryError;
+  if (args.imageCount && args.imageCount > 0) {
+    message.image_count = args.imageCount;
+    message.see_images = inboundImageHint(args.imageCount, Boolean(args.includesRepliedImages));
+  }
   return {
     relay_capability: args.capabilityToken,
     correlation_id: args.correlationId,

@@ -34,7 +34,7 @@ export async function downloadPublicImage(
     if (Number.isFinite(declared) && declared > MAX_IMAGE_BYTES) return { ok: false, error: "feishu_image_rejected" };
     const bytes = await readBounded(response);
     if (!bytes) return { ok: false, error: "feishu_image_rejected" };
-    const mime = sniffImage(bytes);
+    const mime = sniffImageBytes(bytes);
     if (!mime) return { ok: false, error: "feishu_image_rejected" };
     return { ok: true, bytes, mime };
   }
@@ -113,7 +113,7 @@ async function readBounded(response: Response): Promise<Uint8Array | undefined> 
   return bytes;
 }
 
-function sniffImage(bytes: Uint8Array): string | undefined {
+export function sniffImageBytes(bytes: Uint8Array): string | undefined {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
   if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return "image/gif";
